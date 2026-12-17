@@ -1,0 +1,19 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Dependencies
+/vendor/
+
+# Logs & temporary files
+*.log
+/storage/tmp/
+/.phpunit.result.cache
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
