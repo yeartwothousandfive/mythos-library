@@ -11,6 +11,9 @@
     <link rel="stylesheet" href="/assets/css/app.css">
     <script src="/assets/js/theme.js" defer></script>
     <script src="/assets/js/session-guard.js" defer></script>
+    <?php foreach (($extraScripts ?? []) as $scriptSrc): ?>
+        <script src="<?= $e($scriptSrc) ?>" defer></script>
+    <?php endforeach; ?>
 </head>
 <body class="app-body">
     <!-- Instant privacy curtain shown the moment the tab hides or closes -->
@@ -31,7 +34,7 @@
 
             <nav class="main-nav" aria-label="Primary navigation">
                 <a href="/library" class="nav-link<?= ($activeNav ?? '') === 'library' ? ' is-active' : '' ?>">Bookshelf</a>
-                <span class="nav-link is-disabled" title="Available in Phase 2">Manage Books</span>
+                <a href="/manage" class="nav-link<?= ($activeNav ?? '') === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
                 <span class="nav-link is-disabled" title="Available in Phase 4">Collections</span>
                 <span class="nav-link is-disabled" title="Available in Phase 5">Statistics</span>
             </nav>
@@ -50,6 +53,22 @@
     </header>
 
     <main class="page-main">
+        <?php if (!empty($flashes) && is_array($flashes)): ?>
+            <div class="flash-stack" role="status" aria-live="polite">
+                <?php foreach ($flashes as $flash): ?>
+                    <?php
+                    $fType = match ($flash['type'] ?? 'info') {
+                        'success' => 'alert-success',
+                        'error' => 'alert-error',
+                        'warning' => 'alert-warning',
+                        default => 'alert-info',
+                    };
+                    ?>
+                    <div class="alert <?= $fType ?>"><?= $e((string) ($flash['message'] ?? '')) ?></div>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+
         <?= $content ?>
     </main>
 </body>

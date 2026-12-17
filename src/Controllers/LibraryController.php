@@ -6,34 +6,47 @@ namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
 use Mythos\Core\Csrf;
+use Mythos\Core\Flash;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
-use PDO;
+use Mythos\Repositories\BookRepository;
+use Throwable;
 
 final class LibraryController
 {
     private Config $config;
-    private PDO $pdo;
+    private BookRepository $books;
     private View $view;
 
-    public function __construct(Config $config, PDO $pdo, View $view)
+    public function __construct(Config $config, BookRepository $books, View $view)
     {
         $this->config = $config;
-        $this->pdo = $pdo;
+        $this->books = $books;
         $this->view = $view;
     }
 
     public function index(Request $request): Response
     {
-        $bookCount = 0;
+        $viewMode = $request->query('view');
+        if ($viewMode !== 'grid' && $viewMode !== 'list') {
+            $viewMode = $this->books->getSetting('bookshelf_view', 'grid');
+        }
+        if ($viewMode !== 'grid' && $viewMode !== 'list') {
+            $viewMode = 'grid';
+        }
+
+        $sort = $request->query('sort') ?? $this->books->getSetting('bookshelf_sort', 'date_added_desc');
+        $allowedSorts = ['date_added_desc', 'date_added_asc', 'title_asc', 'title_desc', 'rating_desc', 'recently_opened'];
+        if (!in_array($sort, $allowedSorts, true)) {
+            $sort = 'date_added_desc';
+        }
+
+        $bookList = [];
         try {
-            $stmt = $this->pdo->query('SELECT COUNT(*) FROM `books`');
-            if ($stmt !== false) {
-                $bookCount = (int) $stmt->fetchColumn();
-            }
-        } catch (\Throwable) {
-            $bookCount = 0;
+            $bookList = $this->books->listBooks($sort);
+        } catch (Throwable $e) {
+            error_log('[Mythos Library Index] ' . $e->getMessage());
         }
 
         $html = $this->view->render('library/index', [
@@ -41,10 +54,37 @@ final class LibraryController
             'activeNav' => 'library',
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
-            'bookCount' => $bookCount,
+            'flashes' => Flash::consume(),
+            'books' => $bookList,
+            'bookCount' => count($bookList),
+            'viewMode' => $viewMode,
+            'currentSort' => $sort,
         ], 'layouts/base');
 
         return Response::html($html);
+    }
+
+    /**
+     * POST /library/preferences — Persist bookshelf grid/list view or default sort.
+     */
+    public function updatePreferences(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            return Response::redirect('/library');
+        }
+
+        $view = $request->post('view');
+        if ($view === 'grid' || $view === 'list') {
+            $this->books->setSetting('bookshelf_view', $view);
+        }
+
+        $sort = $request->post('sort');
+        $allowedSorts = ['date_added_desc', 'date_added_asc', 'title_asc', 'title_desc', 'rating_desc', 'recently_opened'];
+        if ($sort !== null && in_array($sort, $allowedSorts, true)) {
+            $this->books->setSetting('bookshelf_sort', $sort);
+        }
+
+        return Response::redirect('/library');
     }
 
     /**

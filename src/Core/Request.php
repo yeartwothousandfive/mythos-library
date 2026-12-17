@@ -12,15 +12,19 @@ final class Request
     private array $query;
     /** @var array<string, mixed> */
     private array $post;
+    /** @var array<string, mixed> */
+    private array $files;
     /** @var array<string, string> */
     private array $headers;
     private string $clientIp;
     private bool $isHttps;
+    private ?string $rawBody;
 
     /**
      * @param array<string, mixed> $query
      * @param array<string, mixed> $post
      * @param array<string, string> $headers
+     * @param array<string, mixed> $files
      */
     public function __construct(
         string $method,
@@ -29,7 +33,9 @@ final class Request
         array $post = [],
         array $headers = [],
         string $clientIp = '127.0.0.1',
-        bool $isHttps = false
+        bool $isHttps = false,
+        ?string $rawBody = null,
+        array $files = []
     ) {
         $this->method = strtoupper($method);
         $this->path = $path === '' ? '/' : $path;
@@ -38,6 +44,8 @@ final class Request
         $this->headers = array_change_key_case($headers, CASE_LOWER);
         $this->clientIp = $clientIp;
         $this->isHttps = $isHttps;
+        $this->rawBody = $rawBody;
+        $this->files = $files;
     }
 
     public static function fromGlobals(): self
@@ -59,6 +67,9 @@ final class Request
         if (isset($_SERVER['CONTENT_TYPE']) && is_string($_SERVER['CONTENT_TYPE'])) {
             $headers['content-type'] = $_SERVER['CONTENT_TYPE'];
         }
+        if (isset($_SERVER['CONTENT_LENGTH']) && is_string($_SERVER['CONTENT_LENGTH'])) {
+            $headers['content-length'] = $_SERVER['CONTENT_LENGTH'];
+        }
 
         $isHttps = (
             (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
@@ -74,7 +85,7 @@ final class Request
             }
         }
 
-        return new self($method, $path, $_GET, $_POST, $headers, $clientIp, $isHttps);
+        return new self($method, $path, $_GET, $_POST, $headers, $clientIp, $isHttps, null, $_FILES);
     }
 
     public function method(): string
@@ -129,5 +140,50 @@ final class Request
         return str_contains($accept, 'application/json')
             || $xrw === 'fetch'
             || str_starts_with($this->path, '/api/');
+    }
+
+    public function rawBody(): string
+    {
+        if ($this->rawBody === null) {
+            $raw = file_get_contents('php://input');
+            $this->rawBody = is_string($raw) ? $raw : '';
+        }
+        return $this->rawBody;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function jsonBody(): array
+    {
+        $raw = $this->rawBody();
+        if ($raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function file(string $key): ?array
+    {
+        $f = $this->files[$key] ?? null;
+        return is_array($f) ? $f : null;
+    }
+
+    public function csrfToken(): ?string
+    {
+        $headerToken = $this->header('x-csrf-token');
+        if ($headerToken !== null && $headerToken !== '') {
+            return $headerToken;
+        }
+        $postToken = $this->post('_csrf');
+        if ($postToken !== null && $postToken !== '') {
+            return $postToken;
+        }
+        $json = $this->jsonBody();
+        return isset($json['_csrf']) && is_string($json['_csrf']) ? $json['_csrf'] : null;
     }
 }

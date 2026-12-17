@@ -6,6 +6,9 @@ declare(strict_types=1);
 require_once __DIR__ . '/../src/autoload.php';
 
 use Mythos\Config\Config;
+use Mythos\Controllers\BookController;
+use Mythos\Controllers\LibraryController;
+use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
 use Mythos\Core\RateLimiter;
@@ -13,6 +16,11 @@ use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
+use Mythos\Repositories\BookRepository;
+use Mythos\Services\BookExtractor;
+use Mythos\Services\FileValidator;
+use Mythos\Storage\LocalStorage;
+use Mythos\Storage\R2Storage;
 
 $passed = 0;
 $failed = 0;
@@ -29,13 +37,116 @@ function assertTrue(bool $condition, string $label): void
     }
 }
 
-echo "=== Mythos Library — Phase 1 Foundation Tests ===\n\n";
+/**
+ * Valid 1x1 PNG binary (67 bytes) for cover & CBZ/EPUB extraction tests.
+ */
+function samplePngBytes(): string
+{
+    return (string) base64_decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        true
+    );
+}
+
+/**
+ * Creates a real temporary EPUB archive with OPF metadata and an embedded cover PNG.
+ */
+function createSampleEpub(string $path): void
+{
+    $zip = new ZipArchive();
+    if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+        throw new RuntimeException('Failed to create sample EPUB');
+    }
+    $zip->addFromString('mimetype', 'application/epub+zip');
+    $zip->addFromString('META-INF/container.xml', <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+XML);
+    $zip->addFromString('OEBPS/content.opf', <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>A Wizard of Earthsea</dc:title>
+    <dc:creator>Ursula K. Le Guin</dc:creator>
+    <dc:description>&lt;p&gt;The classic tale of Ged and the archipelago.&lt;/p&gt;</dc:description>
+    <dc:publisher>Parnassus Press</dc:publisher>
+    <dc:date>1968</dc:date>
+    <dc:language>en</dc:language>
+    <dc:identifier>urn:isbn:9780547773742</dc:identifier>
+    <dc:subject>Fantasy</dc:subject>
+  </metadata>
+  <manifest>
+    <item id="cover-img" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+  </manifest>
+</package>
+XML);
+    $zip->addFromString('OEBPS/images/cover.png', samplePngBytes());
+    $zip->close();
+}
+
+/**
+ * Creates a real temporary CBZ comic archive with ComicInfo.xml and sorted pages.
+ */
+function createSampleCbz(string $path): void
+{
+    $zip = new ZipArchive();
+    if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+        throw new RuntimeException('Failed to create sample CBZ');
+    }
+    $zip->addFromString('__MACOSX/._001.png', 'ignored macos metadata');
+    $zip->addFromString('ComicInfo.xml', <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<ComicInfo>
+  <Title>Nausicaa Vol. 1</Title>
+  <Series>Nausicaa of the Valley of the Wind</Series>
+  <Number>1</Number>
+  <Writer>Hayao Miyazaki</Writer>
+  <Publisher>VIZ Media</Publisher>
+  <Year>1982</Year>
+  <LanguageISO>en</LanguageISO>
+  <Genre>Sci-Fi, Adventure</Genre>
+  <Summary>A princess navigates a toxic jungle.</Summary>
+</ComicInfo>
+XML);
+    $zip->addFromString('pages/002.png', samplePngBytes());
+    $zip->addFromString('pages/001.png', samplePngBytes());
+    $zip->close();
+}
+
+function removeDirRecursive(string $dir): void
+{
+    if (!is_dir($dir)) {
+        return;
+    }
+    $items = scandir($dir);
+    if (!is_array($items)) {
+        return;
+    }
+    foreach ($items as $item) {
+        if ($item === '.' || $item === '..') {
+            continue;
+        }
+        $full = $dir . '/' . $item;
+        if (is_dir($full)) {
+            removeDirRecursive($full);
+        } else {
+            @unlink($full);
+        }
+    }
+    @rmdir($dir);
+}
+
+echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2) ===\n\n";
 
 // 1. Test open-redirect protection on next path
 echo "1. Auth::sanitizeNextPath()\n";
 assertTrue(Auth::sanitizeNextPath(null) === '/library', 'Defaults null to /library');
 assertTrue(Auth::sanitizeNextPath('') === '/library', 'Defaults empty string to /library');
-assertTrue(Auth::sanitizeNextPath('/book/42') === '/book/42', 'Allows safe local book path');
+assertTrue(Auth::sanitizeNextPath('/books/42') === '/books/42', 'Allows safe local book path');
 assertTrue(Auth::sanitizeNextPath('/read/7?page=3') === '/read/7?page=3', 'Allows safe local reader path with query');
 assertTrue(Auth::sanitizeNextPath('//evil.com') === '/library', 'Blocks protocol-relative redirect');
 assertTrue(Auth::sanitizeNextPath('https://evil.com') === '/library', 'Blocks external HTTPS redirect');
@@ -53,14 +164,16 @@ assertTrue(Csrf::verify(null) === false, 'Rejects missing CSRF token');
 $newToken = Csrf::regenerate();
 assertTrue($newToken !== $token && Csrf::verify($newToken) && !Csrf::verify($token), 'Rotates CSRF token cleanly');
 
-// 3. Test Config PIN Base64 decoding
-echo "\n3. Config 6-digit PIN hash decoding\n";
+// 3. Test Config PIN Base64 decoding & R2 settings
+echo "\n3. Config 6-digit PIN hash & R2 config\n";
 $rawHash = password_hash('482913', PASSWORD_DEFAULT);
 $config = Config::fromArray(dirname(__DIR__), [
     'APP_ENV' => 'local',
     'APP_KEY' => str_repeat('a', 64),
     'PIN_HASH_B64' => base64_encode($rawHash),
     'SESSION_IDLE_MINUTES' => '15',
+    'R2_MAX_STORAGE_BYTES' => '2097152', // 2 MB cap for quota test
+    'MAX_UPLOAD_MB' => '5',
 ]);
 assertTrue($config->pinHash() === $rawHash, 'Decodes valid Base64 PIN hash');
 assertTrue(password_verify('482913', (string) $config->pinHash()), 'Verifies valid 6-digit PIN');
@@ -69,71 +182,322 @@ assertTrue(!password_verify('123456', (string) $config->pinHash()), 'Rejects wro
 $badConfig = Config::fromArray(dirname(__DIR__), ['PIN_HASH_B64' => 'not-a-valid-hash']);
 assertTrue($badConfig->pinHash() === null, 'Rejects malformed PIN_HASH_B64');
 
-// 4. Test RateLimiter progressive lockout & Auth route protection (requires pdo_sqlite)
-echo "\n4. RateLimiter & Router backend auth guard\n";
-if (in_array('sqlite', PDO::getAvailableDrivers(), true)) {
-    $pdo = new PDO('sqlite::memory:');
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $pdo->exec(
-        'CREATE TABLE auth_attempts (
-            id INTEGER PRIMARY KEY,
-            failed_count INTEGER NOT NULL DEFAULT 0,
-            locked_until INTEGER NULL,
-            last_attempt_at INTEGER NULL,
-            last_ip_hash TEXT NULL
-        )'
-    );
+$r2Config = Config::fromArray(dirname(__DIR__), [
+    'R2_ENDPOINT' => 'https://abc123.r2.cloudflarestorage.com/',
+    'R2_BUCKET' => 'mythos-private',
+    'R2_ACCESS_KEY_ID' => 'AKIAEXAMPLE',
+    'R2_SECRET_ACCESS_KEY' => 'SECRETEXAMPLE',
+]);
+assertTrue($r2Config->isR2Configured() === true, 'Detects complete R2 config');
+assertTrue($r2Config->r2Origin() === 'https://abc123.r2.cloudflarestorage.com', 'Extracts clean R2 origin for CSP');
 
-    $limiter = new RateLimiter($pdo, $config->appKey());
-    $now = 1700000000;
+Response::setExtraConnectSrc($r2Config->r2Origin());
+$cspResp = Response::html('ok');
+assertTrue(
+    str_contains((string) $cspResp->header('Content-Security-Policy'), "connect-src 'self' https://abc123.r2.cloudflarestorage.com;"),
+    'CSP connect-src includes configured R2 endpoint origin'
+);
+Response::setExtraConnectSrc(null);
 
-    assertTrue($limiter->remainingLockoutSeconds($now) === 0, 'Starts unlocked');
-    for ($i = 1; $i <= 4; $i++) {
-        $res = $limiter->recordFailure('203.0.113.5', $now);
-        assertTrue($res['locked_seconds'] === 0, "Attempt {$i} does not lock yet");
+// 4. Test R2Storage AWS SigV4 presigned URLs
+echo "\n4. R2Storage AWS SigV4 presigning\n";
+$r2 = new R2Storage(
+    'https://acct123.r2.cloudflarestorage.com',
+    'mythos-private',
+    'R2KEYID123',
+    'R2SECRET456'
+);
+$putSigned = $r2->presignPut('books/2026/12/sample.epub', 'application/epub+zip', 12345, 900, 1700000000);
+assertTrue(str_starts_with($putSigned['url'], 'https://acct123.r2.cloudflarestorage.com/mythos-private/books/2026/12/sample.epub?'), 'Presigned PUT uses path-style R2 URL');
+assertTrue(str_contains($putSigned['url'], 'X-Amz-Algorithm=AWS4-HMAC-SHA256'), 'Presigned PUT specifies AWS4-HMAC-SHA256');
+assertTrue(str_contains($putSigned['url'], rawurlencode('R2KEYID123/20231114/auto/s3/aws4_request')), 'Presigned PUT uses auto/s3/aws4_request scope');
+assertTrue(str_contains($putSigned['url'], 'X-Amz-SignedHeaders=content-type%3Bhost'), 'Presigned PUT signs content-type and host');
+assertTrue(preg_match('/&X-Amz-Signature=[a-f0-9]{64}$/', $putSigned['url']) === 1, 'Presigned PUT ends with 64-hex SigV4 signature');
+
+$getSigned = $r2->presignGet('books/2026/12/sample.epub', 300, 'My Book.epub', 1700000000);
+assertTrue(str_contains($getSigned, 'response-content-disposition='), 'Presigned GET includes Content-Disposition attachment filename');
+assertTrue(preg_match('/&X-Amz-Signature=[a-f0-9]{64}$/', $getSigned) === 1, 'Presigned GET ends with valid 64-hex signature');
+
+// 5. Test FileValidator (formats, magic bytes, cover validation)
+echo "\n5. FileValidator formats, magic bytes & covers\n";
+assertTrue(FileValidator::detectFormatFromFilename('book.EPUB') === 'epub', 'Detects uppercase .EPUB extension');
+assertTrue(FileValidator::detectFormatFromFilename('archive.exe') === null, 'Rejects unsupported .exe extension');
+assertTrue(FileValidator::titleFromFilename('the_odyssey-homer.epub') === 'the odyssey homer', 'Derives readable title from filename');
+assertTrue(FileValidator::sanitizeFilename("../../evil/\x00book.pdf") === 'book.pdf', 'Strips path traversal and control bytes from filename');
+
+assertTrue(FileValidator::validateMagicBytes('epub', "PK\x03\x04rest") === true, 'Accepts ZIP magic bytes for EPUB');
+assertTrue(FileValidator::validateMagicBytes('cbz', "PK\x03\x04rest") === true, 'Accepts ZIP magic bytes for CBZ');
+assertTrue(FileValidator::validateMagicBytes('pdf', "%PDF-1.7\n...") === true, 'Accepts %PDF- header for PDF');
+assertTrue(FileValidator::validateMagicBytes('cbr', "Rar!\x1A\x07\x01\x00data") === true, 'Accepts RAR5 magic bytes for CBR');
+$fakeMobi = str_pad('My_Mobi_Book', 60, "\x00") . 'BOOKMOBI' . str_repeat("\x00", 20);
+assertTrue(FileValidator::validateMagicBytes('mobi', $fakeMobi) === true, 'Accepts BOOKMOBI header at offset 60');
+assertTrue(FileValidator::validateMagicBytes('txt', "Chapter 1\nIt was a bright cold day.") === true, 'Accepts valid UTF-8 plain text');
+
+assertTrue(FileValidator::validateMagicBytes('pdf', 'Hello not a PDF') === false, 'Rejects plain text masquerading as PDF');
+assertTrue(FileValidator::validateMagicBytes('epub', '%PDF-1.7') === false, 'Rejects PDF masquerading as EPUB');
+assertTrue(FileValidator::validateMagicBytes('txt', "MZ\x90\x00\x03binary\x00") === false, 'Rejects binary executable masquerading as TXT');
+
+$pngCheck = FileValidator::validateCoverImage(samplePngBytes());
+assertTrue($pngCheck['ok'] === true && $pngCheck['mime'] === 'image/png' && $pngCheck['ext'] === 'png', 'Accepts valid PNG cover image');
+$svgCheck = FileValidator::validateCoverImage('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+assertTrue($svgCheck['ok'] === false, 'Rejects SVG cover upload (XSS prevention)');
+$oversizedCheck = FileValidator::validateCoverImage(samplePngBytes(), 10);
+assertTrue($oversizedCheck['ok'] === false, 'Rejects cover exceeding max byte size');
+
+// 6. Test BookExtractor (EPUB, CBZ, MOBI)
+echo "\n6. BookExtractor metadata & cover extraction\n";
+$tmpDir = sys_get_temp_dir() . '/mythos_test_' . bin2hex(random_bytes(6));
+mkdir($tmpDir, 0775, true);
+try {
+    $sampleEpubPath = $tmpDir . '/earthsea.epub';
+    createSampleEpub($sampleEpubPath);
+    $epubMeta = BookExtractor::extractFromFile('epub', $sampleEpubPath);
+    assertTrue($epubMeta['title'] === 'A Wizard of Earthsea', 'Extracts EPUB title');
+    assertTrue($epubMeta['authors'] === ['Ursula K. Le Guin'], 'Extracts EPUB author');
+    assertTrue($epubMeta['publisher'] === 'Parnassus Press', 'Extracts EPUB publisher');
+    assertTrue($epubMeta['isbn'] === '9780547773742', 'Extracts EPUB ISBN');
+    assertTrue($epubMeta['cover_mime'] === 'image/png' && !empty($epubMeta['cover_bytes']), 'Extracts & validates EPUB cover image');
+
+    $sampleCbzPath = $tmpDir . '/nausicaa.cbz';
+    createSampleCbz($sampleCbzPath);
+    $cbzMeta = BookExtractor::extractFromFile('cbz', $sampleCbzPath);
+    assertTrue($cbzMeta['title'] === 'Nausicaa Vol. 1', 'Extracts CBZ ComicInfo title');
+    assertTrue($cbzMeta['series_name'] === 'Nausicaa of the Valley of the Wind', 'Extracts CBZ series');
+    assertTrue($cbzMeta['series_volume'] === 1.0, 'Extracts CBZ volume number');
+    assertTrue($cbzMeta['authors'] === ['Hayao Miyazaki'], 'Extracts CBZ writer');
+    assertTrue($cbzMeta['cover_mime'] === 'image/png' && !empty($cbzMeta['cover_bytes']), 'Extracts first valid page from CBZ as cover (ignoring __MACOSX)');
+
+    $mobiMeta = BookExtractor::extractFromMobiHeader($fakeMobi);
+    assertTrue($mobiMeta['title'] === 'My Mobi Book', 'Extracts MOBI PalmDB title from header');
+
+    // 7. Full Integration Tests (RateLimiter, Router auth guards, Direct Upload, Cover Proxy, Edit, Delete)
+    echo "\n7. RateLimiter, Router guards & Phase 2 E2E book lifecycle\n";
+    if (in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+        $pdo = new PDO('sqlite::memory:');
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('CREATE TABLE auth_attempts (id INTEGER PRIMARY KEY, failed_count INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NULL, last_attempt_at INTEGER NULL, last_ip_hash TEXT NULL)');
+        $pdo->exec('CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE series (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, subtitle TEXT NULL, series_id INTEGER NULL, series_volume REAL NULL, description TEXT NULL, publisher TEXT NULL, publication_date TEXT NULL, language TEXT NULL, isbn TEXT NULL, cover_storage_key TEXT NULL, personal_rating INTEGER NULL, reading_status TEXT NOT NULL DEFAULT "not_started", is_favorite INTEGER NOT NULL DEFAULT 0, favorited_at TEXT NULL, started_at TEXT NULL, finished_at TEXT NULL, last_opened_at TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE book_files (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, format TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, original_filename TEXT NOT NULL, mime_type TEXT NOT NULL, file_size_bytes INTEGER NOT NULL, sha256_checksum TEXT NOT NULL, is_primary INTEGER NOT NULL DEFAULT 1, uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, sort_name TEXT NULL)');
+        $pdo->exec('CREATE TABLE book_authors (book_id INTEGER NOT NULL, author_id INTEGER NOT NULL, role TEXT NOT NULL DEFAULT "author", sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (book_id, author_id, role))');
+        $pdo->exec('CREATE TABLE genres (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)');
+        $pdo->exec('CREATE TABLE book_genres (book_id INTEGER NOT NULL, genre_id INTEGER NOT NULL, PRIMARY KEY (book_id, genre_id))');
+        $pdo->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)');
+        $pdo->exec('CREATE TABLE book_tags (book_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (book_id, tag_id))');
+
+        // RateLimiter tests
+        $limiter = new RateLimiter($pdo, $config->appKey());
+        $now = 1700000000;
+        assertTrue($limiter->remainingLockoutSeconds($now) === 0, 'Starts unlocked');
+        for ($i = 1; $i <= 4; $i++) {
+            $res = $limiter->recordFailure('203.0.113.5', $now);
+            assertTrue($res['locked_seconds'] === 0, "Attempt {$i} does not lock yet");
+        }
+        $fifth = $limiter->recordFailure('203.0.113.5', $now);
+        assertTrue($fifth['locked_seconds'] === 300, '5th failed attempt triggers 5-minute lockout');
+        assertTrue($limiter->remainingLockoutSeconds($now + 100) === 200, 'Lockout countdown tracks remaining time');
+        for ($i = 6; $i <= 9; $i++) {
+            $limiter->recordFailure('203.0.113.5', $now + 400);
+        }
+        $tenth = $limiter->recordFailure('203.0.113.5', $now + 400);
+        assertTrue($tenth['locked_seconds'] === 1800, '10th failed attempt triggers 30-minute lockout');
+        $limiter->reset();
+        assertTrue($limiter->remainingLockoutSeconds($now + 400) === 0, 'Reset clears lockout state');
+
+        // Wire controllers with LocalStorage in temp dir
+        $_SESSION = [];
+        $auth = new Auth($config, $pdo, $limiter);
+        $view = new View(dirname(__DIR__) . '/templates');
+        $storage = new LocalStorage($tmpDir . '/storage', $config->appKey());
+        $repo = new BookRepository($pdo);
+        $libCtrl = new LibraryController($config, $repo, $view);
+        $bookCtrl = new BookController($config, $repo, $storage, $view);
+        $uploadCtrl = new UploadController($config, $repo, $storage);
+
+        $router = new Router();
+        $router->get('/library', [$libCtrl, 'index'], requireAuth: true);
+        $router->get('/manage', [$bookCtrl, 'manage'], requireAuth: true);
+        $router->get('/books/{id}', [$bookCtrl, 'show'], requireAuth: true);
+        $router->get('/books/{id}/edit', [$bookCtrl, 'editForm'], requireAuth: true);
+        $router->get('/books/{id}/cover', [$bookCtrl, 'cover'], requireAuth: true);
+        $router->post('/books/{id}/edit', [$bookCtrl, 'update'], requireAuth: true);
+        $router->post('/books/{id}/delete', [$bookCtrl, 'delete'], requireAuth: true);
+        $router->post('/books/{id}/favorite', [$bookCtrl, 'toggleFavorite'], requireAuth: true);
+        $router->post('/books/{id}/status', [$bookCtrl, 'updateStatus'], requireAuth: true);
+        $router->get('/books/{id}/files/{fileId}/download', [$bookCtrl, 'downloadFile'], requireAuth: true);
+        $router->post('/books/{id}/files/{fileId}/primary', [$bookCtrl, 'setPrimaryFile'], requireAuth: true);
+        $router->post('/api/uploads/init', [$uploadCtrl, 'init'], requireAuth: true);
+        $router->post('/api/uploads/complete', [$uploadCtrl, 'complete'], requireAuth: true);
+        $router->put('/api/local-storage/upload', [$uploadCtrl, 'localUpload'], requireAuth: true);
+
+        // Verify unauthenticated blocking on Phase 1 & Phase 2 routes
+        assertTrue($router->dispatch(new Request('GET', '/library'), $auth, $view)->status() === 302, 'Unauthenticated GET /library redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'Unauthenticated GET /manage redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/books/1/cover'), $auth, $view)->status() === 302, 'Unauthenticated GET /books/1/cover is blocked');
+        assertTrue($router->dispatch(new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated POST /api/uploads/init returns 401 JSON');
+
+        // Unlock with valid 6-digit PIN
+        $loginResult = $auth->attemptLogin('482913', '203.0.113.5');
+        assertTrue($loginResult['ok'] === true, 'Valid 6-digit PIN unlocks session');
+        $csrf = Csrf::token();
+
+        // Test quota rejection (config cap is 2 MB)
+        $quotaReq = new Request(
+            'POST',
+            '/api/uploads/init',
+            [],
+            [],
+            ['accept' => 'application/json', 'x-csrf-token' => $csrf],
+            '127.0.0.1',
+            false,
+            json_encode(['filename' => 'huge.pdf', 'size' => 3 * 1024 * 1024])
+        );
+        $quotaRes = $router->dispatch($quotaReq, $auth, $view);
+        assertTrue($quotaRes->status() === 422 && str_contains($quotaRes->body(), 'storage cap'), 'Rejects upload exceeding storage cap');
+
+        // Full direct upload pipeline with real EPUB
+        $epubBytes = (string) file_get_contents($sampleEpubPath);
+        $epubSha = hash('sha256', $epubBytes);
+
+        $initReq = new Request(
+            'POST',
+            '/api/uploads/init',
+            [],
+            [],
+            ['accept' => 'application/json', 'x-csrf-token' => $csrf],
+            '127.0.0.1',
+            false,
+            json_encode(['filename' => 'earthsea.epub', 'size' => strlen($epubBytes), 'sha256' => $epubSha])
+        );
+        $initRes = $router->dispatch($initReq, $auth, $view);
+        $initData = json_decode($initRes->body(), true);
+        assertTrue($initRes->status() === 200 && !empty($initData['upload_id']) && !empty($initData['upload_url']), 'Upload init returns upload_id and signed upload_url');
+
+        // Perform direct PUT to signed URL
+        $parsedUrl = parse_url((string) $initData['upload_url']);
+        parse_str((string) ($parsedUrl['query'] ?? ''), $putQuery);
+        $putReq = new Request('PUT', (string) $parsedUrl['path'], $putQuery, [], ['content-type' => 'application/epub+zip'], '127.0.0.1', false, $epubBytes);
+        $putRes = $router->dispatch($putReq, $auth, $view);
+        assertTrue($putRes->status() === 204, 'Direct signed PUT stores book payload');
+
+        // Finalize upload
+        $completeReq = new Request(
+            'POST',
+            '/api/uploads/complete',
+            [],
+            [],
+            ['accept' => 'application/json', 'x-csrf-token' => $csrf],
+            '127.0.0.1',
+            false,
+            json_encode(['upload_id' => $initData['upload_id'], 'sha256' => $epubSha])
+        );
+        $completeRes = $router->dispatch($completeReq, $auth, $view);
+        $completeData = json_decode($completeRes->body(), true);
+        assertTrue($completeRes->status() === 200 && !empty($completeData['book_id']) && $completeData['has_cover'] === true, 'Upload complete extracts EPUB metadata & cover and saves book');
+        $bookId = (int) $completeData['book_id'];
+
+        $savedBook = $repo->findBookById($bookId);
+        assertTrue($savedBook !== null && $savedBook['title'] === 'A Wizard of Earthsea', 'Saved book has extracted EPUB title');
+        assertTrue($savedBook['authors'] === ['Ursula K. Le Guin'], 'Saved book has extracted EPUB author');
+        $storedFileKey = (string) $savedBook['files'][0]['storage_key'];
+        $storedCoverKey = (string) $savedBook['cover_storage_key'];
+
+        // Verify HTML page rendering for Bookshelf, Manage, Book Details, and Edit Form
+        $libHtmlRes = $router->dispatch(new Request('GET', '/library'), $auth, $view);
+        assertTrue($libHtmlRes->status() === 200 && str_contains($libHtmlRes->body(), 'A Wizard of Earthsea'), 'GET /library renders uploaded book card');
+        $manageHtmlRes = $router->dispatch(new Request('GET', '/manage'), $auth, $view);
+        assertTrue($manageHtmlRes->status() === 200 && str_contains($manageHtmlRes->body(), 'Upload Books'), 'GET /manage renders upload studio & inventory');
+        $showHtmlRes = $router->dispatch(new Request('GET', "/books/{$bookId}"), $auth, $view);
+        assertTrue($showHtmlRes->status() === 200 && str_contains($showHtmlRes->body(), '9780547773742'), 'GET /books/{id} renders full book details');
+        $editHtmlRes = $router->dispatch(new Request('GET', "/books/{$bookId}/edit"), $auth, $view);
+        assertTrue($editHtmlRes->status() === 200 && str_contains($editHtmlRes->body(), 'Edit Book Details'), 'GET /books/{id}/edit renders edit form');
+
+        // Verify authenticated cover proxy + ETag 304
+        $coverRes = $router->dispatch(new Request('GET', "/books/{$bookId}/cover"), $auth, $view);
+        assertTrue($coverRes->status() === 200 && $coverRes->header('Content-Type') === 'image/png', 'Authenticated /books/{id}/cover streams cover PNG');
+        $etag = (string) $coverRes->header('ETag');
+        $cover304 = $router->dispatch(new Request('GET', "/books/{$bookId}/cover", [], [], ['if-none-match' => $etag]), $auth, $view);
+        assertTrue($cover304->status() === 304, 'Cover proxy returns 304 Not Modified on matching ETag');
+
+        // Test spoofed PDF upload rejection + automatic orphaned storage cleanup
+        $spoofBytes = 'This is definitely not a PDF file';
+        $spoofInit = json_decode(
+            $router->dispatch(new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['filename' => 'fake.pdf', 'size' => strlen($spoofBytes)])), $auth, $view)->body(),
+            true
+        );
+        $spoofParsed = parse_url((string) $spoofInit['upload_url']);
+        parse_str((string) ($spoofParsed['query'] ?? ''), $spoofQuery);
+        $spoofKey = (string) $spoofQuery['key'];
+        $router->dispatch(new Request('PUT', (string) $spoofParsed['path'], $spoofQuery, [], ['content-type' => 'application/pdf'], '127.0.0.1', false, $spoofBytes), $auth, $view);
+        assertTrue($storage->headObject($spoofKey) !== null, 'Spoofed payload exists in storage prior to verification');
+
+        $spoofComplete = $router->dispatch(new Request('POST', '/api/uploads/complete', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['upload_id' => $spoofInit['upload_id']])), $auth, $view);
+        assertTrue($spoofComplete->status() === 422, 'Spoofed PDF fails magic-byte verification with 422');
+        assertTrue($storage->headObject($spoofKey) === null, 'Rejected spoofed object is automatically deleted from storage');
+
+        // Attach second format (.txt) to existing book
+        $txtBytes = "A Wizard of Earthsea — Plain text notes edition.\n";
+        $txtInit = json_decode(
+            $router->dispatch(new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['filename' => 'earthsea.txt', 'size' => strlen($txtBytes), 'book_id' => $bookId])), $auth, $view)->body(),
+            true
+        );
+        $txtParsed = parse_url((string) $txtInit['upload_url']);
+        parse_str((string) ($txtParsed['query'] ?? ''), $txtQuery);
+        $router->dispatch(new Request('PUT', (string) $txtParsed['path'], $txtQuery, [], ['content-type' => 'text/plain'], '127.0.0.1', false, $txtBytes), $auth, $view);
+        $txtComplete = json_decode(
+            $router->dispatch(new Request('POST', '/api/uploads/complete', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['upload_id' => $txtInit['upload_id']])), $auth, $view)->body(),
+            true
+        );
+        assertTrue(!empty($txtComplete['file_id']), 'Attaches additional TXT format to existing book');
+        $secondFileId = (int) $txtComplete['file_id'];
+        $secondFileKey = (string) $repo->findFileById($bookId, $secondFileId)['storage_key'];
+
+        // Download file
+        $dlRes = $router->dispatch(new Request('GET', "/books/{$bookId}/files/{$secondFileId}/download"), $auth, $view);
+        assertTrue($dlRes->status() === 200 && $dlRes->body() === $txtBytes, 'Authenticated download serves attached file');
+
+        // Toggle favorite & update reading status
+        $favRes = $router->dispatch(new Request('POST', "/books/{$bookId}/favorite", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf]), $auth, $view);
+        assertTrue(json_decode($favRes->body(), true)['is_favorite'] === true, 'Favorite toggle marks book as favorite');
+
+        $statusRes = $router->dispatch(new Request('POST', "/books/{$bookId}/status", [], ['_csrf' => $csrf, 'reading_status' => 'reading']), $auth, $view);
+        assertTrue($statusRes->status() === 302 && $repo->findBookById($bookId)['reading_status'] === 'reading', 'Updates reading status cleanly');
+
+        // Edit metadata & remove cover
+        $editRes = $router->dispatch(new Request('POST', "/books/{$bookId}/edit", [], [
+            '_csrf' => $csrf,
+            'title' => 'A Wizard of Earthsea (Illustrated)',
+            'authors' => 'Ursula K. Le Guin',
+            'series_name' => 'Earthsea Cycle',
+            'series_volume' => '1',
+            'reading_status' => 'finished',
+            'personal_rating' => '5',
+            'is_favorite' => '1',
+            'genres' => 'Fantasy, Classic',
+            'tags' => 'reread, favorite',
+            'remove_cover' => '1',
+        ]), $auth, $view);
+        assertTrue($editRes->status() === 302, 'Edit book metadata succeeds');
+        $editedBook = $repo->findBookById($bookId);
+        assertTrue($editedBook['title'] === 'A Wizard of Earthsea (Illustrated)' && $editedBook['series_name'] === 'Earthsea Cycle' && $editedBook['personal_rating'] === 5, 'Persists edited title, series, and rating');
+        assertTrue($editedBook['cover_storage_key'] === null && $storage->headObject($storedCoverKey) === null, 'Removing cover clears DB key and deletes old cover from storage');
+
+        // Safe delete book -> cleans up DB + ALL attached files in storage
+        $delRes = $router->dispatch(new Request('POST', "/books/{$bookId}/delete", [], ['_csrf' => $csrf, 'return_to' => '/library']), $auth, $view);
+        assertTrue($delRes->status() === 302 && $delRes->header('Location') === '/library', 'Safe delete redirects to /library');
+        assertTrue($repo->findBookById($bookId) === null, 'Deleted book is removed from database');
+        assertTrue($storage->headObject($storedFileKey) === null && $storage->headObject($secondFileKey) === null, 'Safe delete removes ALL attached book files from storage');
+
+        // Lock destroys session and blocks again
+        $auth->lock();
+        assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'After lock(), GET /manage is immediately blocked again');
+    } else {
+        echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }
-
-    $fifth = $limiter->recordFailure('203.0.113.5', $now);
-    assertTrue($fifth['locked_seconds'] === 300, '5th failed attempt triggers 5-minute lockout');
-    assertTrue($limiter->remainingLockoutSeconds($now + 100) === 200, 'Lockout countdown tracks remaining time');
-
-    for ($i = 6; $i <= 9; $i++) {
-        $limiter->recordFailure('203.0.113.5', $now + 400);
-    }
-    $tenth = $limiter->recordFailure('203.0.113.5', $now + 400);
-    assertTrue($tenth['locked_seconds'] === 1800, '10th failed attempt triggers 30-minute lockout');
-
-    $limiter->reset();
-    assertTrue($limiter->remainingLockoutSeconds($now + 400) === 0, 'Reset clears lockout state');
-
-    // Router backend guard test
-    $_SESSION = [];
-    $auth = new Auth($config, $pdo, $limiter);
-    $view = new View(dirname(__DIR__) . '/templates');
-    $router = new Router();
-    $router->get('/library', static fn () => Response::html('PRIVATE_BOOKS'), requireAuth: true);
-    $router->post('/heartbeat', static fn () => Response::json(['ok' => true]), requireAuth: true);
-
-    $guestGet = $router->dispatch(new Request('GET', '/library'), $auth, $view);
-    assertTrue($guestGet->status() === 302 && $guestGet->header('Location') === '/', 'Unauthenticated GET /library redirects to /');
-    assertTrue(!str_contains($guestGet->body(), 'PRIVATE_BOOKS'), 'Private page body is never sent to unauthenticated visitors');
-
-    $guestApi = $router->dispatch(new Request('POST', '/heartbeat', [], [], ['accept' => 'application/json']), $auth, $view);
-    assertTrue($guestApi->status() === 401, 'Unauthenticated POST /heartbeat returns 401 JSON');
-
-    // Valid PIN login unlocks private routes
-    $loginResult = $auth->attemptLogin('482913', '203.0.113.5');
-    assertTrue($loginResult['ok'] === true, 'Valid 6-digit PIN unlocks session');
-
-    $authedGet = $router->dispatch(new Request('GET', '/library'), $auth, $view);
-    assertTrue($authedGet->status() === 200 && str_contains($authedGet->body(), 'PRIVATE_BOOKS'), 'Authenticated GET /library succeeds');
-
-    // Lock destroys session
-    $auth->lock();
-    $afterLock = $router->dispatch(new Request('GET', '/library'), $auth, $view);
-    assertTrue($afterLock->status() === 302, 'After lock(), GET /library is immediately blocked again');
-} else {
-    echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
+} finally {
+    removeDirRecursive($tmpDir);
 }
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

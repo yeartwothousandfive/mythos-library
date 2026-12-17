@@ -6,9 +6,9 @@
 # Dependencies
 /vendor/
 
-# Logs & temporary files
+# Logs & temporary / local dev storage files
 *.log
-/storage/tmp/
+/storage/
 /.phpunit.result.cache
 
 # OS & editor files

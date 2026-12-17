@@ -1,0 +1,547 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mythos\Controllers;
+
+use Mythos\Config\Config;
+use Mythos\Core\Csrf;
+use Mythos\Core\Flash;
+use Mythos\Core\Request;
+use Mythos\Core\Response;
+use Mythos\Core\View;
+use Mythos\Repositories\BookRepository;
+use Mythos\Services\FileValidator;
+use Mythos\Storage\StorageInterface;
+use Throwable;
+
+final class BookController
+{
+    private Config $config;
+    private BookRepository $books;
+    private StorageInterface $storage;
+    private View $view;
+
+    public function __construct(
+        Config $config,
+        BookRepository $books,
+        StorageInterface $storage,
+        View $view
+    ) {
+        $this->config = $config;
+        $this->books = $books;
+        $this->storage = $storage;
+        $this->view = $view;
+    }
+
+    /**
+     * GET /manage — Manage Books & Direct-to-R2 Upload Studio.
+     */
+    public function manage(Request $request): Response
+    {
+        $allBooks = $this->books->listBooks('date_added_desc');
+        $usedBytes = $this->books->totalStorageUsedBytes();
+        $maxBytes = $this->config->r2MaxStorageBytes();
+        $percentUsed = $maxBytes > 0 ? min(100.0, round(($usedBytes / $maxBytes) * 100, 1)) : 0.0;
+
+        $html = $this->view->render('books/manage', [
+            'pageTitle' => 'Manage Books — Mythos Library',
+            'activeNav' => 'manage',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+            'flashes' => Flash::consume(),
+            'extraScripts' => ['/assets/js/uploader.js', '/assets/js/book-detail.js'],
+            'books' => $allBooks,
+            'seriesNames' => $this->books->listSeriesNames(),
+            'usedBytes' => $usedBytes,
+            'maxBytes' => $maxBytes,
+            'percentUsed' => $percentUsed,
+            'maxUploadMb' => $this->config->maxUploadMb(),
+            'maxUploadBytes' => $this->config->maxUploadBytes(),
+            'storageBackend' => $this->storage->backendName(),
+            'storageConfigured' => $this->storage->isConfigured(),
+            'storageIsLocal' => $this->storage->isLocal(),
+        ], 'layouts/base');
+
+        return Response::html($html);
+    }
+
+    /**
+     * GET /books/{id} — Book Detail View.
+     *
+     * @param array<string, string> $params
+     */
+    public function show(Request $request, array $params): Response
+    {
+        $id = $this->parseId($params['id'] ?? null);
+        $book = $id !== null ? $this->books->findBookById($id) : null;
+        if ($book === null) {
+            return $this->notFound();
+        }
+
+        $html = $this->view->render('books/show', [
+            'pageTitle' => $book['title'] . ' — Mythos Library',
+            'activeNav' => 'library',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+            'flashes' => Flash::consume(),
+            'extraScripts' => ['/assets/js/uploader.js', '/assets/js/book-detail.js'],
+            'book' => $book,
+            'maxUploadMb' => $this->config->maxUploadMb(),
+            'maxUploadBytes' => $this->config->maxUploadBytes(),
+            'storageConfigured' => $this->storage->isConfigured(),
+        ], 'layouts/base');
+
+        return Response::html($html);
+    }
+
+    /**
+     * GET /books/{id}/edit — Edit Metadata & Cover.
+     *
+     * @param array<string, string> $params
+     */
+    public function editForm(Request $request, array $params): Response
+    {
+        $id = $this->parseId($params['id'] ?? null);
+        $book = $id !== null ? $this->books->findBookById($id) : null;
+        if ($book === null) {
+            return $this->notFound();
+        }
+
+        $html = $this->view->render('books/edit', [
+            'pageTitle' => 'Edit: ' . $book['title'] . ' — Mythos Library',
+            'activeNav' => 'manage',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+            'flashes' => Flash::consume(),
+            'extraScripts' => ['/assets/js/book-detail.js'],
+            'book' => $book,
+            'seriesNames' => $this->books->listSeriesNames(),
+            'genreNames' => $this->books->listGenreNames(),
+            'tagNames' => $this->books->listTagNames(),
+            'storageConfigured' => $this->storage->isConfigured(),
+        ], 'layouts/base');
+
+        return Response::html($html);
+    }
+
+    /**
+     * POST /books/{id}/edit — Persist Metadata & Optional Custom Cover.
+     *
+     * @param array<string, string> $params
+     */
+    public function update(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token mismatch. Please try submitting again.');
+            return Response::redirect('/books/' . ($params['id'] ?? ''));
+        }
+
+        $id = $this->parseId($params['id'] ?? null);
+        $existing = $id !== null ? $this->books->findBookById($id) : null;
+        if ($existing === null) {
+            return $this->notFound();
+        }
+
+        $title = trim((string) ($request->post('title') ?? ''));
+        if ($title === '') {
+            Flash::set('error', 'Book title is required.');
+            return Response::redirect('/books/' . $id . '/edit');
+        }
+
+        $seriesName = trim((string) ($request->post('series_name') ?? ''));
+        $seriesVolumeRaw = trim((string) ($request->post('series_volume') ?? ''));
+        $seriesVolume = null;
+        if ($seriesVolumeRaw !== '') {
+            if (!is_numeric($seriesVolumeRaw) || (float) $seriesVolumeRaw < 0 || (float) $seriesVolumeRaw > 99999) {
+                Flash::set('error', 'Series volume must be a valid positive number (e.g. 1 or 2.5).');
+                return Response::redirect('/books/' . $id . '/edit');
+            }
+            $seriesVolume = round((float) $seriesVolumeRaw, 2);
+        }
+
+        $ratingRaw = trim((string) ($request->post('personal_rating') ?? ''));
+        $personalRating = null;
+        if ($ratingRaw !== '') {
+            $r = (int) $ratingRaw;
+            if ($r >= 1 && $r <= 5) {
+                $personalRating = $r;
+            }
+        }
+
+        $oldCoverKey = $existing['cover_storage_key'] !== null ? (string) $existing['cover_storage_key'] : null;
+        $newCoverKey = $oldCoverKey;
+        $uploadedNewCover = false;
+        $removeCover = $request->post('remove_cover') === '1';
+
+        // Handle optional custom cover upload
+        $coverFile = $request->file('cover_image');
+        if ($coverFile !== null && (int) ($coverFile['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            if ((int) ($coverFile['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
+                Flash::set('error', 'Cover image upload failed. Please ensure the image is under 5 MB.');
+                return Response::redirect('/books/' . $id . '/edit');
+            }
+
+            if (!$this->storage->isConfigured()) {
+                Flash::set('error', 'Storage is not configured; cannot upload custom cover.');
+                return Response::redirect('/books/' . $id . '/edit');
+            }
+
+            $tmpPath = (string) ($coverFile['tmp_name'] ?? '');
+            $bytes = ($tmpPath !== '' && is_file($tmpPath)) ? file_get_contents($tmpPath) : false;
+            if (!is_string($bytes)) {
+                Flash::set('error', 'Unable to read uploaded cover image.');
+                return Response::redirect('/books/' . $id . '/edit');
+            }
+
+            $validation = FileValidator::validateCoverImage($bytes, $this->config->maxCoverBytes());
+            if (!$validation['ok']) {
+                Flash::set('error', (string) ($validation['error'] ?? 'Invalid cover image.'));
+                return Response::redirect('/books/' . $id . '/edit');
+            }
+
+            $candidateKey = FileValidator::generateStorageKey('covers', (string) $validation['ext']);
+            try {
+                $this->storage->putObject($candidateKey, $bytes, (string) $validation['mime']);
+                $newCoverKey = $candidateKey;
+                $uploadedNewCover = true;
+            } catch (Throwable $e) {
+                error_log('[Mythos Cover Upload] ' . $e->getMessage());
+                Flash::set('error', 'Could not store custom cover image. Please check storage configuration.');
+                return Response::redirect('/books/' . $id . '/edit');
+            }
+        } elseif ($removeCover) {
+            $newCoverKey = null;
+        }
+
+        $bookData = [
+            'title' => mb_substr($title, 0, 500, 'UTF-8'),
+            'subtitle' => self::nullableTrim($request->post('subtitle'), 500),
+            'series_name' => $seriesName !== '' ? mb_substr($seriesName, 0, 255, 'UTF-8') : null,
+            'series_volume' => $seriesName !== '' ? $seriesVolume : null,
+            'description' => self::nullableTrim($request->post('description'), 20000),
+            'publisher' => self::nullableTrim($request->post('publisher'), 255),
+            'publication_date' => self::nullableTrim($request->post('publication_date'), 32),
+            'language' => self::nullableTrim($request->post('language'), 32),
+            'isbn' => self::nullableTrim($request->post('isbn'), 32),
+            'cover_storage_key' => $newCoverKey,
+            'personal_rating' => $personalRating,
+            'reading_status' => FileValidator::normalizeReadingStatus($request->post('reading_status')),
+            'is_favorite' => $request->post('is_favorite') === '1',
+            'authors' => self::splitCommaList((string) ($request->post('authors') ?? '')),
+            'translators' => self::splitCommaList((string) ($request->post('translators') ?? '')),
+            'genres' => self::splitCommaList((string) ($request->post('genres') ?? '')),
+            'tags' => self::splitCommaList((string) ($request->post('tags') ?? '')),
+        ];
+
+        try {
+            $this->books->updateBook($id, $bookData);
+        } catch (Throwable $e) {
+            if ($uploadedNewCover && $newCoverKey !== null) {
+                $this->safeDelete($newCoverKey);
+            }
+            error_log('[Mythos Update Book] ' . $e->getMessage());
+            Flash::set('error', 'Failed to update book details.');
+            return Response::redirect('/books/' . $id . '/edit');
+        }
+
+        // Delete superseded cover from R2 after DB commit succeeds
+        if ($oldCoverKey !== null && $oldCoverKey !== $newCoverKey) {
+            $this->safeDelete($oldCoverKey);
+        }
+
+        Flash::set('success', 'Book details saved.');
+        return Response::redirect('/books/' . $id);
+    }
+
+    /**
+     * POST /books/{id}/delete — Safe book deletion (DB + all attached files & cover from R2).
+     *
+     * @param array<string, string> $params
+     */
+    public function delete(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Invalid security token. Book was not deleted.');
+            return Response::redirect('/library');
+        }
+
+        $id = $this->parseId($params['id'] ?? null);
+        $deleted = $id !== null ? $this->books->deleteBook($id) : null;
+        if ($deleted === null) {
+            Flash::set('warning', 'Book was not found or already deleted.');
+            return Response::redirect('/library');
+        }
+
+        $deletedObjects = 0;
+        foreach ($deleted['file_keys'] as $key) {
+            if ($this->safeDelete($key)) {
+                $deletedObjects++;
+            }
+        }
+        if ($deleted['cover_storage_key'] !== null) {
+            $this->safeDelete($deleted['cover_storage_key']);
+        }
+
+        $returnTo = $request->post('return_to') === '/manage' ? '/manage' : '/library';
+        Flash::set(
+            'success',
+            sprintf(
+                'Deleted "%s" and cleaned up %d stored file%s.',
+                $deleted['title'],
+                $deletedObjects,
+                $deletedObjects === 1 ? '' : 's'
+            )
+        );
+        return Response::redirect($returnTo);
+    }
+
+    /**
+     * POST /books/{id}/favorite — Toggle favorite status.
+     *
+     * @param array<string, string> $params
+     */
+    public function toggleFavorite(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Invalid CSRF token.'], 403)
+                : Response::redirect('/library');
+        }
+
+        $id = $this->parseId($params['id'] ?? null);
+        $newState = $id !== null ? $this->books->toggleFavorite($id) : null;
+        if ($newState === null) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Book not found.'], 404)
+                : $this->notFound();
+        }
+
+        if ($request->expectsJson()) {
+            return Response::json(['ok' => true, 'is_favorite' => $newState]);
+        }
+
+        return Response::redirect('/books/' . $id);
+    }
+
+    /**
+     * POST /books/{id}/status — Quick update reading status.
+     *
+     * @param array<string, string> $params
+     */
+    public function updateStatus(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Invalid CSRF token.'], 403)
+                : Response::redirect('/library');
+        }
+
+        $id = $this->parseId($params['id'] ?? null);
+        $status = FileValidator::normalizeReadingStatus($request->post('reading_status'));
+        if ($id === null || !$this->books->updateReadingStatus($id, $status)) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Book not found.'], 404)
+                : $this->notFound();
+        }
+
+        if ($request->expectsJson()) {
+            return Response::json([
+                'ok' => true,
+                'reading_status' => $status,
+                'label' => FileValidator::readingStatusLabel($status),
+            ]);
+        }
+
+        Flash::set('success', 'Reading status updated to ' . FileValidator::readingStatusLabel($status) . '.');
+        return Response::redirect('/books/' . $id);
+    }
+
+    /**
+     * GET /books/{id}/cover — Authenticated private cover proxy with ETag caching.
+     *
+     * @param array<string, string> $params
+     */
+    public function cover(Request $request, array $params): Response
+    {
+        $id = $this->parseId($params['id'] ?? null);
+        $book = $id !== null ? $this->books->findBookById($id) : null;
+        if ($book === null || empty($book['cover_storage_key'])) {
+            return new Response(404, '');
+        }
+
+        $coverKey = (string) $book['cover_storage_key'];
+        $etag = '"' . sha1($coverKey) . '"';
+        if ($request->header('if-none-match') === $etag) {
+            return Response::notModified([
+                'ETag' => $etag,
+                'Cache-Control' => 'private, max-age=3600',
+            ]);
+        }
+
+        try {
+            $bytes = $this->storage->getObject($coverKey);
+        } catch (Throwable $e) {
+            error_log('[Mythos Cover Proxy] ' . $e->getMessage());
+            return new Response(502, '');
+        }
+
+        if ($bytes === null || $bytes === '') {
+            return new Response(404, '');
+        }
+
+        $ext = strtolower(pathinfo($coverKey, PATHINFO_EXTENSION));
+        $mime = match ($ext) {
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            default => 'image/jpeg',
+        };
+
+        return Response::binary($bytes, $mime, [
+            'ETag' => $etag,
+            'Cache-Control' => 'private, max-age=3600',
+        ]);
+    }
+
+    /**
+     * GET /books/{id}/files/{fileId}/download — Private file download (short-lived presigned R2 GET or local stream).
+     *
+     * @param array<string, string> $params
+     */
+    public function downloadFile(Request $request, array $params): Response
+    {
+        $bookId = $this->parseId($params['id'] ?? null);
+        $fileId = $this->parseId($params['fileId'] ?? null);
+        if ($bookId === null || $fileId === null) {
+            return $this->notFound();
+        }
+
+        $file = $this->books->findFileById($bookId, $fileId);
+        if ($file === null) {
+            return $this->notFound();
+        }
+
+        $storageKey = (string) $file['storage_key'];
+        $filename = FileValidator::sanitizeFilename((string) $file['original_filename']);
+
+        if (!$this->storage->isLocal()) {
+            $signedUrl = $this->storage->presignGet($storageKey, 300, $filename);
+            return Response::redirect($signedUrl, 302);
+        }
+
+        $bytes = $this->storage->getObject($storageKey);
+        if ($bytes === null) {
+            return $this->notFound();
+        }
+
+        $asciiFallback = preg_replace('/[^A-Za-z0-9._ -]/', '_', $filename) ?: 'book';
+        $asciiFallback = str_replace('"', '', $asciiFallback);
+        $disposition = 'attachment; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($filename);
+
+        return Response::binary($bytes, (string) $file['mime_type'], [
+            'Content-Disposition' => $disposition,
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
+    /**
+     * POST /books/{id}/files/{fileId}/primary — Marks a specific format as the primary book file.
+     *
+     * @param array<string, string> $params
+     */
+    public function setPrimaryFile(Request $request, array $params): Response
+    {
+        $bookId = $this->parseId($params['id'] ?? null);
+        $fileId = $this->parseId($params['fileId'] ?? null);
+        if (!Csrf::verify($request->csrfToken()) || $bookId === null || $fileId === null) {
+            Flash::set('error', 'Unable to update primary format.');
+            return Response::redirect('/library');
+        }
+
+        if ($this->books->setPrimaryFile($bookId, $fileId)) {
+            Flash::set('success', 'Primary format updated.');
+        }
+
+        return Response::redirect('/books/' . $bookId);
+    }
+
+    /**
+     * POST /books/{id}/files/{fileId}/delete — Removes a single attached file from DB and storage.
+     *
+     * @param array<string, string> $params
+     */
+    public function deleteFile(Request $request, array $params): Response
+    {
+        $bookId = $this->parseId($params['id'] ?? null);
+        $fileId = $this->parseId($params['fileId'] ?? null);
+        if (!Csrf::verify($request->csrfToken()) || $bookId === null || $fileId === null) {
+            Flash::set('error', 'Invalid security token.');
+            return Response::redirect('/library');
+        }
+
+        $deleted = $this->books->deleteFile($bookId, $fileId);
+        if ($deleted !== null) {
+            $this->safeDelete((string) $deleted['storage_key']);
+            Flash::set('success', 'Removed file "' . $deleted['original_filename'] . '" from storage.');
+        }
+
+        return Response::redirect('/books/' . $bookId);
+    }
+
+    private function notFound(): Response
+    {
+        $html = $this->view->render('errors/404', [
+            'pageTitle' => 'Not Found — Mythos Library',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+        ], 'layouts/base');
+        return Response::html($html, 404);
+    }
+
+    private function parseId(?string $raw): ?int
+    {
+        if ($raw === null || preg_match('/^\d+$/', $raw) !== 1) {
+            return null;
+        }
+        $val = (int) $raw;
+        return $val > 0 ? $val : null;
+    }
+
+    private function safeDelete(string $key): bool
+    {
+        try {
+            return $this->storage->deleteObject($key);
+        } catch (Throwable $e) {
+            error_log('[Mythos Storage Delete] ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    private static function nullableTrim(?string $value, int $maxLength): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        $clean = trim($value);
+        if ($clean === '') {
+            return null;
+        }
+        return mb_substr($clean, 0, $maxLength, 'UTF-8');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function splitCommaList(string $raw): array
+    {
+        $items = [];
+        foreach (explode(',', $raw) as $part) {
+            $clean = trim($part);
+            if ($clean !== '') {
+                $items[] = $clean;
+            }
+        }
+        return $items;
+    }
+}

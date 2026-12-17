@@ -6,10 +6,17 @@ namespace Mythos\Core;
 
 final class Response
 {
+    private static ?string $extraConnectSrc = null;
+
     private int $status;
     /** @var array<string, string> */
     private array $headers;
     private string $body;
+
+    public static function setExtraConnectSrc(?string $origin): void
+    {
+        self::$extraConnectSrc = ($origin !== null && $origin !== '') ? $origin : null;
+    }
 
     /**
      * @param array<string, string> $headers
@@ -58,6 +65,27 @@ final class Response
         ]);
     }
 
+    /**
+     * @param array<string, string> $extraHeaders
+     */
+    public static function binary(string $bytes, string $contentType, array $extraHeaders = [], int $status = 200): self
+    {
+        $headers = array_merge([
+            'Content-Type' => $contentType,
+            'Content-Length' => (string) strlen($bytes),
+            'Cache-Control' => 'private, no-store',
+        ], $extraHeaders);
+        return new self($status, $bytes, $headers);
+    }
+
+    /**
+     * @param array<string, string> $extraHeaders
+     */
+    public static function notModified(array $extraHeaders = []): self
+    {
+        return new self(304, '', $extraHeaders);
+    }
+
     public function status(): int
     {
         return $this->status;
@@ -102,13 +130,18 @@ final class Response
      */
     private static function defaultSecurityHeaders(): array
     {
+        $connectSrc = "'self'";
+        if (self::$extraConnectSrc !== null) {
+            $connectSrc .= ' ' . self::$extraConnectSrc;
+        }
+
         return [
             'X-Frame-Options' => 'DENY',
             'X-Content-Type-Options' => 'nosniff',
             'Referrer-Policy' => 'no-referrer',
             'Permissions-Policy' => 'camera=(), microphone=(), geolocation=()',
             'Content-Security-Policy' =>
-                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src {$connectSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         ];
     }
 }

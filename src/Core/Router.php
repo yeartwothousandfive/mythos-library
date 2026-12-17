@@ -19,6 +19,11 @@ final class Router
         $this->add('POST', $pattern, $handler, $requireAuth);
     }
 
+    public function put(string $pattern, callable $handler, bool $requireAuth = true): void
+    {
+        $this->add('PUT', $pattern, $handler, $requireAuth);
+    }
+
     private function add(string $method, string $pattern, callable $handler, bool $requireAuth): void
     {
         $regex = preg_replace('/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/', '(?P<$1>[^/]+)', $pattern);

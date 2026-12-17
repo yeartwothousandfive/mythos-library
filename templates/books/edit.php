@@ -1,0 +1,230 @@
+<?php
+
+use Mythos\Services\FileValidator;
+
+/** @var array<string, mixed> $book */
+/** @var list<string> $seriesNames */
+/** @var list<string> $genreNames */
+/** @var list<string> $tagNames */
+/** @var bool $storageConfigured */
+
+$bookId = (int) $book['id'];
+$authorsStr = implode(', ', $book['authors'] ?? []);
+$translatorsStr = implode(', ', $book['translators'] ?? []);
+$genresStr = implode(', ', $book['genres'] ?? []);
+$tagsStr = implode(', ', $book['tags'] ?? []);
+$status = (string) ($book['reading_status'] ?? 'not_started');
+$rating = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : null;
+$volStr = $book['series_volume'] !== null
+    ? rtrim(rtrim(number_format((float) $book['series_volume'], 2, '.', ''), '0'), '.')
+    : '';
+?>
+
+<nav class="breadcrumb" aria-label="Breadcrumb">
+    <a href="/library">Bookshelf</a>
+    <span aria-hidden="true">/</span>
+    <a href="/books/<?= $e((string) $bookId) ?>"><?= $e((string) $book['title']) ?></a>
+    <span aria-hidden="true">/</span>
+    <span>Edit</span>
+</nav>
+
+<section class="library-header">
+    <div>
+        <h1 class="page-title">Edit Book Details</h1>
+        <p class="page-subtitle">Refine metadata, reading status, genres, tags, or replace the cover image.</p>
+    </div>
+    <div class="library-toolbar">
+        <a href="/books/<?= $e((string) $bookId) ?>" class="btn btn-outline">Cancel</a>
+    </div>
+</section>
+
+<form method="post"
+      action="/books/<?= $e((string) $bookId) ?>/edit"
+      enctype="multipart/form-data"
+      class="edit-layout">
+    <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+
+    <!-- Left: Metadata Fields -->
+    <div class="card edit-form-card">
+        <div class="form-field">
+            <label for="field-title">Title <span class="req">*</span></label>
+            <input type="text" id="field-title" name="title" required maxlength="500"
+                   value="<?= $e((string) $book['title']) ?>">
+        </div>
+
+        <div class="form-field">
+            <label for="field-subtitle">Subtitle</label>
+            <input type="text" id="field-subtitle" name="subtitle" maxlength="500"
+                   value="<?= $e((string) ($book['subtitle'] ?? '')) ?>">
+        </div>
+
+        <div class="form-grid-2">
+            <div class="form-field">
+                <label for="field-authors">Author(s)</label>
+                <input type="text" id="field-authors" name="authors" maxlength="500"
+                       placeholder="Comma-separated"
+                       value="<?= $e($authorsStr) ?>">
+            </div>
+
+            <div class="form-field">
+                <label for="field-translators">Translator(s)</label>
+                <input type="text" id="field-translators" name="translators" maxlength="500"
+                       placeholder="Comma-separated"
+                       value="<?= $e($translatorsStr) ?>">
+            </div>
+        </div>
+
+        <div class="form-grid-2">
+            <div class="form-field">
+                <label for="field-series">Series</label>
+                <input type="text" id="field-series" name="series_name" list="edit-series-list" maxlength="255"
+                       value="<?= $e((string) ($book['series_name'] ?? '')) ?>">
+                <datalist id="edit-series-list">
+                    <?php foreach ($seriesNames as $sName): ?>
+                        <option value="<?= $e($sName) ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
+            </div>
+
+            <div class="form-field">
+                <label for="field-volume">Volume / Book Number</label>
+                <input type="number" id="field-volume" name="series_volume" step="0.01" min="0" max="99999"
+                       placeholder="e.g. 1 or 2.5"
+                       value="<?= $e($volStr) ?>">
+            </div>
+        </div>
+
+        <div class="form-grid-3">
+            <div class="form-field">
+                <label for="field-status">Reading Status</label>
+                <select id="field-status" name="reading_status">
+                    <?php foreach (FileValidator::READING_STATUSES as $st): ?>
+                        <option value="<?= $e($st) ?>" <?= $status === $st ? 'selected' : '' ?>>
+                            <?= $e(FileValidator::readingStatusLabel($st)) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div class="form-field">
+                <label for="field-rating">Personal Rating</label>
+                <select id="field-rating" name="personal_rating">
+                    <option value="">Unrated</option>
+                    <?php for ($r = 5; $r >= 1; $r--): ?>
+                        <option value="<?= $r ?>" <?= $rating === $r ? 'selected' : '' ?>>
+                            <?= $r ?> / 5 Stars
+                        </option>
+                    <?php endfor; ?>
+                </select>
+            </div>
+
+            <div class="form-field form-checkbox-align">
+                <label class="checkbox-label">
+                    <input type="checkbox" name="is_favorite" value="1" <?= !empty($book['is_favorite']) ? 'checked' : '' ?>>
+                    <span>Mark as Favorite</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="form-grid-2">
+            <div class="form-field">
+                <label for="field-publisher">Publisher</label>
+                <input type="text" id="field-publisher" name="publisher" maxlength="255"
+                       value="<?= $e((string) ($book['publisher'] ?? '')) ?>">
+            </div>
+
+            <div class="form-field">
+                <label for="field-pubdate">Publication Date</label>
+                <input type="text" id="field-pubdate" name="publication_date" maxlength="32"
+                       placeholder="e.g. 2024 or 1965-08-01"
+                       value="<?= $e((string) ($book['publication_date'] ?? '')) ?>">
+            </div>
+
+            <div class="form-field">
+                <label for="field-language">Language</label>
+                <input type="text" id="field-language" name="language" maxlength="32"
+                       placeholder="e.g. en, ja, fr"
+                       value="<?= $e((string) ($book['language'] ?? '')) ?>">
+            </div>
+
+            <div class="form-field">
+                <label for="field-isbn">ISBN</label>
+                <input type="text" id="field-isbn" name="isbn" maxlength="32"
+                       value="<?= $e((string) ($book['isbn'] ?? '')) ?>">
+            </div>
+        </div>
+
+        <div class="form-grid-2">
+            <div class="form-field">
+                <label for="field-genres">Genres</label>
+                <input type="text" id="field-genres" name="genres" list="edit-genre-list" maxlength="500"
+                       placeholder="Comma-separated, e.g. Fantasy, Sci-Fi"
+                       value="<?= $e($genresStr) ?>">
+                <datalist id="edit-genre-list">
+                    <?php foreach ($genreNames as $gName): ?>
+                        <option value="<?= $e($gName) ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
+            </div>
+
+            <div class="form-field">
+                <label for="field-tags">Tags</label>
+                <input type="text" id="field-tags" name="tags" list="edit-tag-list" maxlength="500"
+                       placeholder="Comma-separated, e.g. classics, comfort-read"
+                       value="<?= $e($tagsStr) ?>">
+                <datalist id="edit-tag-list">
+                    <?php foreach ($tagNames as $tName): ?>
+                        <option value="<?= $e($tName) ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
+            </div>
+        </div>
+
+        <div class="form-field">
+            <label for="field-description">Description / Synopsis</label>
+            <textarea id="field-description" name="description" rows="6" maxlength="20000"><?= $e((string) ($book['description'] ?? '')) ?></textarea>
+        </div>
+
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+            <a href="/books/<?= $e((string) $bookId) ?>" class="btn btn-ghost">Cancel</a>
+        </div>
+    </div>
+
+    <!-- Right: Cover Image Manager -->
+    <aside class="card edit-cover-card">
+        <h2 class="section-title">Book Cover</h2>
+        <div class="edit-cover-preview" id="cover-preview-box">
+            <?php if (!empty($book['cover_storage_key'])): ?>
+                <img src="/books/<?= $e((string) $bookId) ?>/cover"
+                     alt="Current cover"
+                     id="cover-preview-img"
+                     class="book-detail-cover-img">
+            <?php else: ?>
+                <div class="book-cover-placeholder book-cover-placeholder-md" id="cover-preview-placeholder">
+                    <span class="placeholder-spine" aria-hidden="true"></span>
+                    <span class="placeholder-title"><?= $e((string) $book['title']) ?></span>
+                </div>
+                <img src="" alt="New cover preview" id="cover-preview-img" class="book-detail-cover-img" hidden>
+            <?php endif; ?>
+        </div>
+
+        <div class="form-field mt-1">
+            <label for="field-cover-image">Upload Custom Cover</label>
+            <input type="file"
+                   id="field-cover-image"
+                   name="cover_image"
+                   accept="image/jpeg,image/png,image/webp,image/gif"
+                   class="file-input-block"
+                   <?= !$storageConfigured ? 'disabled' : '' ?>>
+            <p class="field-hint">JPEG, PNG, WebP, or GIF &middot; Max 5 MB.</p>
+        </div>
+
+        <?php if (!empty($book['cover_storage_key'])): ?>
+            <label class="checkbox-label mt-sm">
+                <input type="checkbox" name="remove_cover" value="1">
+                <span>Remove existing cover image</span>
+            </label>
+        <?php endif; ?>
+    </aside>
+</form>

@@ -140,16 +140,71 @@ final class Config
         return trim($this->get('DB_SSL_CA', ''));
     }
 
+    public function r2Endpoint(): string
+    {
+        return rtrim(trim($this->get('R2_ENDPOINT', '')), '/');
+    }
+
+    public function r2Bucket(): string
+    {
+        return trim($this->get('R2_BUCKET', ''));
+    }
+
+    public function r2AccessKeyId(): string
+    {
+        return trim($this->get('R2_ACCESS_KEY_ID', ''));
+    }
+
+    public function r2SecretAccessKey(): string
+    {
+        return trim($this->get('R2_SECRET_ACCESS_KEY', ''));
+    }
+
+    public function isR2Configured(): bool
+    {
+        return $this->r2Endpoint() !== ''
+            && $this->r2Bucket() !== ''
+            && $this->r2AccessKeyId() !== ''
+            && $this->r2SecretAccessKey() !== '';
+    }
+
+    public function r2Origin(): ?string
+    {
+        $endpoint = $this->r2Endpoint();
+        if ($endpoint === '') {
+            return null;
+        }
+        $parts = parse_url($endpoint);
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return null;
+        }
+        $origin = strtolower((string) $parts['scheme']) . '://' . strtolower((string) $parts['host']);
+        if (!empty($parts['port'])) {
+            $origin .= ':' . (int) $parts['port'];
+        }
+        return $origin;
+    }
+
     public function r2MaxStorageBytes(): int
     {
         $bytes = (int) $this->get('R2_MAX_STORAGE_BYTES', '10200547328');
-        return max(104857600, $bytes); // At least 100 MB
+        return max(1048576, $bytes); // At least 1 MB (allows smaller caps in tests/dev)
     }
 
     public function maxUploadMb(): int
     {
         $mb = (int) $this->get('MAX_UPLOAD_MB', '200');
         return max(1, min(1024, $mb));
+    }
+
+    public function maxUploadBytes(): int
+    {
+        return $this->maxUploadMb() * 1024 * 1024;
+    }
+
+    public function maxCoverBytes(): int
+    {
+        return 5 * 1024 * 1024; // 5 MB max for cover images
     }
 
     /**
