@@ -42,14 +42,21 @@ if (!hash_equals($pin, $confirm)) {
     exit(1);
 }
 
-$algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
-$options = $algo === PASSWORD_ARGON2ID
-    ? ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1]
-    : ['cost' => 12];
+if (defined('PASSWORD_ARGON2ID')) {
+    $algo = constant('PASSWORD_ARGON2ID');
+    $options = ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1];
+    $algoLabel = 'Argon2id';
+} else {
+    $algo = PASSWORD_BCRYPT;
+    $options = ['cost' => 12];
+    $algoLabel = 'bcrypt (cost 12)';
+}
 
 $hash = password_hash($pin, $algo, $options);
 $encoded = base64_encode($hash);
 $appKey = bin2hex(random_bytes(32));
+
+echo "\nGenerated secure {$algoLabel} PIN hash.\n";
 
 echo "\nCopy these values into your local .env file or Render Environment dashboard:\n\n";
 echo "PIN_HASH_B64={$encoded}\n";
