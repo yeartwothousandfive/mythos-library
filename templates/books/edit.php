@@ -33,7 +33,7 @@ $volStr = $book['series_volume'] !== null
         <h1 class="page-title">Edit Book Details</h1>
         <p class="page-subtitle">Refine metadata, reading status, genres, tags, or replace the cover image.</p>
     </div>
-    <div class="library-toolbar">
+    <div class="library-toolbar mobile-hide">
         <a href="/books/<?= $e((string) $bookId) ?>" class="btn btn-outline">Cancel</a>
     </div>
 </section>

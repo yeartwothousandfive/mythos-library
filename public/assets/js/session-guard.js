@@ -6,11 +6,18 @@
     const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') || '' : '';
     const idleMinutes = Math.max(1, parseInt(idleMeta ? idleMeta.getAttribute('content') || '15' : '15', 10));
 
-    let isInternalNavigation = false;
+    // Timestamp until which a hide/unload is treated as in-app navigation (expires so a cancelled
+    // navigation can never leave the lock-on-hide protection permanently disabled).
+    let internalNavigationUntil = 0;
     let isLocked = false;
 
     // Reserved for Phase 2 mobile uploads so native file pickers don't falsely trigger tab-switch lock
     window.__mythosFilePickerOpen = false;
+
+    // Lets scripts that navigate programmatically (e.g. the reader's exit button) avoid a false lock
+    window.__mythosMarkInternalNavigation = () => {
+        internalNavigationUntil = Date.now() + 3000;
+    };
 
     function showCurtain() {
         if (curtain) {
@@ -68,7 +75,7 @@
         try {
             const url = new URL(link.getAttribute('href') || '', window.location.origin);
             if (url.origin === window.location.origin) {
-                isInternalNavigation = true;
+                internalNavigationUntil = Date.now() + 3000;
             }
         } catch {
             // Ignore malformed URLs
@@ -81,17 +88,37 @@
         try {
             const url = new URL(form.action || window.location.href, window.location.origin);
             if (url.origin === window.location.origin) {
-                isInternalNavigation = true;
+                internalNavigationUntil = Date.now() + 3000;
             }
         } catch {
             // Ignore malformed URLs
         }
     }, true);
 
+    // Back/forward, reload and the Android system back gesture are same-origin navigations that never
+    // pass through a link click. The Navigation API reports them, so they do not trigger a false lock.
+    // (Closing the tab, or leaving for another site, does not fire a same-origin navigate event.)
+    if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+        window.navigation.addEventListener('navigate', (event) => {
+            try {
+                const destination = new URL(event.destination.url);
+                if (destination.origin === window.location.origin) {
+                    internalNavigationUntil = Date.now() + 3000;
+                }
+            } catch {
+                // Ignore malformed URLs
+            }
+        });
+    }
+
     // Switching tabs, switching apps, minimizing, or locking screen -> immediately lock on server
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
             if (window.__mythosFilePickerOpen === true) {
+                return;
+            }
+            // Browsers also report "hidden" while a same-site page is being replaced; that is not a tab switch.
+            if (Date.now() < internalNavigationUntil) {
                 return;
             }
             triggerServerLock();
@@ -102,7 +129,7 @@
 
     // Closing the tab or navigating away externally -> immediately lock on server
     window.addEventListener('pagehide', () => {
-        if (!isInternalNavigation) {
+        if (Date.now() >= internalNavigationUntil) {
             triggerServerLock();
         }
     });

@@ -2,7 +2,7 @@
 
 A private, single-user, **6-digit PIN-protected** personal digital library designed for reading, organizing, searching, and annotating personal ebooks and comics across devices.
 
-## Current Status: Phase 2 — Storage, Uploads & Book Management
+## Current Status: Phase 3 — Built-In Readers & Native Mobile App Navigation
 
 ### Implemented in Phase 1 — Project Foundation
 - **Docker + PHP 8.3** deployment setup ready for Render (`Dockerfile`, `docker/entrypoint.sh`, `docker/apache.conf`, `docker/php.ini`).
@@ -20,8 +20,16 @@ A private, single-user, **6-digit PIN-protected** personal digital library desig
 - **Automatic Cover & Metadata Extraction** (`src/Services/BookExtractor.php`): XXE-safe & zip-bomb-safe extraction for EPUB (OPF metadata + EPUB 2/3 cover), CBZ (`ComicInfo.xml` + first sorted page cover), and MOBI headers.
 - **Bookshelf, Details, Multi-Format & Editing**: Grid/List bookshelf views with typographic fallback covers, authenticated private cover proxy (`/books/{id}/cover` with ETag caching), full book detail view (`/books/{id}`), attaching multiple formats per book, favorite & reading status quick controls, metadata & custom cover editing (`/books/{id}/edit`), and safe deletion that removes both database records and every stored file & cover from R2.
 
+### Implemented in Phase 3 — Built-In Readers & Mobile App Shell
+- **Self-hosted Built-In Readers** (`/books/{id}/read`, `src/Controllers/ReaderController.php`):
+  - **EPUB, MOBI/AZW3 & CBZ Comics** via vendored `foliate-js` (`public/assets/js/reader/engine-foliate.js`) with paginated/scrolled flow, tap zones, horizontal touch swipe, comic fit-page/fit-width modes, right-to-left manga mode, and interactive Table of Contents.
+  - **PDF** via vendored Mozilla `PDF.js` (`public/assets/js/reader/engine-pdf.js`) with virtualized lazy page rendering, bounded canvas memory, zoom + double-tap zoom, dark-mode page inversion, and PDF outline navigation.
+  - **Plain Text (`TXT`)** (`public/assets/js/reader/engine-txt.js`) with UTF-8/UTF-16 decoding, automatic chapter detection, typography customization, and paragraph-anchored progress restore.
+  - **CBR Fallback**: Clean download/convert guidance when a RAR-compressed CBR is opened in-browser.
+- **Per-Format Reading Progress & Synced Preferences** (`database/migrations/002_reading_progress_per_format.sql`, `src/Repositories/ReadingRepository.php`): Independent saved position per book and format (EPUB CFI, CBZ page index, PDF page + zoom, TXT paragraph index), automatic `not_started → reading → finished` transitions, quick `/reading` resume route, "Continue Reading" shelf rail, and synced reader settings (theme: Auto/Light/Sepia/Dark, font size, font family, line spacing, flow, justification, comic fit, manga mode).
+- **Native Mobile App Navigation & PWA Shell** (`public/assets/css/shell.css`, `public/assets/js/app-shell.js`, `public/manifest.webmanifest`, `public/sw.js`, `public/icons/`): Installable standalone PWA manifest & icons, privacy-safe static-asset-only service worker, safe-area inset support, translucent mobile app bar with hierarchical back navigation, fixed 4-tab bottom navigation bar (**Shelf / Reading / Add / More**), swipe-to-dismiss bottom sheets, and smooth cross-page view transitions.
+
 ### Upcoming Phases
-- **Phase 3:** Built-in readers (`foliate-js` for EPUB/CBZ/MOBI, Mozilla `PDF.js` for PDF, clean TXT reader) with format-specific progress saving.
 - **Phase 4:** Authors, series, genres, tags, custom collections, sorting, filtering, and search.
 - **Phase 5:** Bookmarks, notes, highlights, reading history, and personal statistics.
 - **Phase 6:** Render + TiDB Cloud + Cloudflare R2 production hardening, backup/restore verification, and final deployment docs.

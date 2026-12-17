@@ -86,6 +86,43 @@ final class Response
         return new self(304, '', $extraHeaders);
     }
 
+    /**
+     * Returns this response with a header replaced or added (used for per-page CSP overrides).
+     */
+    public function withHeader(string $name, string $value): self
+    {
+        foreach (array_keys($this->headers) as $existing) {
+            if (strcasecmp($existing, $name) === 0) {
+                unset($this->headers[$existing]);
+            }
+        }
+        $this->headers[$name] = $value;
+        return $this;
+    }
+
+    /**
+     * Content-Security-Policy for the built-in reader.
+     *
+     * Scripts remain restricted to same-origin files, which blocks any script embedded in an EPUB.
+     * The reader additionally needs blob: frames/images/fonts for book sections, inline <style>
+     * for foliate-js pagination, a PDF.js worker, and WebAssembly for PDF image decoders.
+     */
+    public static function readerContentSecurityPolicy(): string
+    {
+        $connectSrc = "'self' blob: data:";
+        if (self::$extraConnectSrc !== null) {
+            $connectSrc .= ' ' . self::$extraConnectSrc;
+        }
+
+        // frame-ancestors must be 'self' (not 'none') because Chromium/Android inherit the parent
+        // document's CSP into blob: iframes created by foliate-js; 'none' blocks the reader from
+        // embedding its own same-origin chapter blobs. External sites still cannot frame the reader.
+        return "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' blob:; "
+            . "img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' data: blob:; "
+            . "frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; connect-src {$connectSrc}; "
+            . "frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
+    }
+
     public function status(): int
     {
         return $this->status;

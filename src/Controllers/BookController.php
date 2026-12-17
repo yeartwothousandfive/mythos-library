@@ -11,6 +11,7 @@ use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\ReadingRepository;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\StorageInterface;
 use Throwable;
@@ -21,13 +22,16 @@ final class BookController
     private BookRepository $books;
     private StorageInterface $storage;
     private View $view;
+    private ?ReadingRepository $reading;
 
     public function __construct(
         Config $config,
         BookRepository $books,
         StorageInterface $storage,
-        View $view
+        View $view,
+        ?ReadingRepository $reading = null
     ) {
+        $this->reading = $reading;
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
@@ -79,9 +83,21 @@ final class BookController
             return $this->notFound();
         }
 
+        $readingProgress = [];
+        if ($this->reading !== null) {
+            try {
+                $readingProgress = $this->reading->progressForBook($id);
+            } catch (Throwable $e) {
+                error_log('[Mythos Book Detail] progress lookup failed: ' . $e->getMessage());
+            }
+        }
+
         $html = $this->view->render('books/show', [
             'pageTitle' => $book['title'] . ' — Mythos Library',
             'activeNav' => 'library',
+            'backHref' => '/library',
+            'appBarTitle' => 'Book Details',
+            'readingProgress' => $readingProgress,
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),
@@ -110,7 +126,9 @@ final class BookController
 
         $html = $this->view->render('books/edit', [
             'pageTitle' => 'Edit: ' . $book['title'] . ' — Mythos Library',
-            'activeNav' => 'manage',
+            'activeNav' => 'library',
+            'backHref' => '/books/' . $id,
+            'appBarTitle' => 'Edit Book',
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),

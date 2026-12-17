@@ -19,7 +19,7 @@ use Mythos\Services\FileValidator;
         <h1 class="page-title">Manage Books</h1>
         <p class="page-subtitle">Upload ebooks &amp; comics directly to private storage, inspect metadata, and maintain your archive.</p>
     </div>
-    <div class="library-toolbar">
+    <div class="library-toolbar mobile-hide">
         <a href="/library" class="btn btn-outline">&larr; Back to Bookshelf</a>
     </div>
 </section>

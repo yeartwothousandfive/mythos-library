@@ -6,6 +6,9 @@ use Mythos\Services\FileValidator;
 /** @var int $maxUploadMb */
 /** @var int $maxUploadBytes */
 /** @var bool $storageConfigured */
+/** @var array<string, array<string, mixed>> $readingProgress */
+
+$readingProgress = $readingProgress ?? [];
 
 $bookId = (int) $book['id'];
 $authors = $book['authors'] ?? [];
@@ -16,6 +19,27 @@ $files = $book['files'] ?? [];
 $status = (string) ($book['reading_status'] ?? 'not_started');
 $isFavorite = !empty($book['is_favorite']);
 $primaryFile = $files[0] ?? null;
+
+// Pick the file the "Read" button opens: the most recently read format, else the first renderable file.
+$readFile = null;
+$latestFormat = $readingProgress !== [] ? (string) array_key_first($readingProgress) : null;
+foreach ($files as $candidateFile) {
+    if ($latestFormat !== null && (string) $candidateFile['format'] === $latestFormat) {
+        $readFile = $candidateFile;
+        break;
+    }
+}
+if ($readFile === null) {
+    foreach ($files as $candidateFile) {
+        if ((string) $candidateFile['format'] !== 'cbr') {
+            $readFile = $candidateFile;
+            break;
+        }
+    }
+}
+$readFile ??= $primaryFile;
+$readPercent = $readFile !== null ? ($readingProgress[(string) $readFile['format']]['progress_percent'] ?? null) : null;
+$hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
 ?>
 
 <nav class="breadcrumb" aria-label="Breadcrumb">
@@ -45,9 +69,16 @@ $primaryFile = $files[0] ?? null;
 
         <div class="detail-cover-actions">
             <?php if ($primaryFile !== null): ?>
-                <button type="button" class="btn btn-primary btn-full" disabled title="Built-in EPUB, PDF, CBZ &amp; TXT reader arrives in Phase 3">
-                    Read Book (Phase 3)
-                </button>
+                <a href="/books/<?= $e((string) $bookId) ?>/read<?= $readFile !== null ? '?file=' . $e((string) $readFile['id']) : '' ?>"
+                   class="btn btn-primary btn-full btn-read">
+                    <?= $hasProgress
+                        ? 'Continue Reading &middot; ' . $e((string) round((float) $readPercent)) . '%'
+                        : 'Start Reading' ?>
+                </a>
+                <?php if ($hasProgress): ?>
+                    <progress class="detail-progress" max="100" value="<?= $e((string) round((float) $readPercent)) ?>"
+                              aria-label="Reading progress"></progress>
+                <?php endif; ?>
                 <a href="/books/<?= $e((string) $bookId) ?>/files/<?= $e((string) $primaryFile['id']) ?>/download"
                    class="btn btn-outline btn-full"
                    download>
@@ -220,6 +251,13 @@ $primaryFile = $files[0] ?? null;
                             </div>
 
                             <div class="file-row-actions">
+                                <?php if ((string) $file['format'] !== 'cbr'): ?>
+                                    <?php $fileProgress = $readingProgress[(string) $file['format']]['progress_percent'] ?? null; ?>
+                                    <a href="/books/<?= $e((string) $bookId) ?>/read?file=<?= $e((string) $file['id']) ?>"
+                                       class="btn btn-primary btn-sm">
+                                        <?= $fileProgress !== null && (float) $fileProgress > 0 ? 'Resume ' . $e((string) round((float) $fileProgress)) . '%' : 'Read' ?>
+                                    </a>
+                                <?php endif; ?>
                                 <a href="/books/<?= $e((string) $bookId) ?>/files/<?= $e((string) $file['id']) ?>/download"
                                    class="btn btn-outline btn-sm"
                                    download>

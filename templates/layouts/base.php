@@ -1,21 +1,42 @@
+<?php
+
+use Mythos\Core\Icons;
+
+/** @var string $content */
+
+$activeNav = $activeNav ?? '';
+$appBarTitle = $appBarTitle ?? trim((string) preg_replace('/\s+[—-]\s+Mythos Library$/u', '', (string) ($pageTitle ?? 'Mythos Library')));
+$backHref = $backHref ?? null;
+?>
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="robots" content="noindex, nofollow">
+    <meta name="color-scheme" content="dark light">
+    <meta name="theme-color" content="#161921">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Mythos">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="mythos-csrf" content="<?= $e($csrfToken ?? '') ?>">
     <meta name="mythos-idle-minutes" content="<?= $e((string) ($sessionIdleMinutes ?? 15)) ?>">
     <title><?= $e($pageTitle ?? 'Mythos Library') ?></title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icons/icon-192.png" type="image/png">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
     <link rel="stylesheet" href="/assets/css/theme.css">
     <link rel="stylesheet" href="/assets/css/app.css">
+    <link rel="stylesheet" href="/assets/css/shell.css">
     <script src="/assets/js/theme.js" defer></script>
     <script src="/assets/js/session-guard.js" defer></script>
+    <script src="/assets/js/app-shell.js" defer></script>
     <?php foreach (($extraScripts ?? []) as $scriptSrc): ?>
         <script src="<?= $e($scriptSrc) ?>" defer></script>
     <?php endforeach; ?>
 </head>
-<body class="app-body">
+<body class="app-body" data-active-nav="<?= $e($activeNav) ?>">
     <!-- Instant privacy curtain shown the moment the tab hides or closes -->
     <div id="privacy-curtain" class="privacy-curtain" hidden aria-hidden="true">
         <div class="privacy-curtain-inner">
@@ -25,34 +46,53 @@
         </div>
     </div>
 
+    <a href="#main-content" class="skip-link">Skip to content</a>
+
     <header class="topbar">
         <div class="topbar-inner">
+            <!-- Mobile app bar: back button (or brand) + screen title + quick lock -->
+            <?php if ($backHref !== null): ?>
+                <a href="<?= $e($backHref) ?>" class="appbar-btn appbar-back" data-back aria-label="Back">
+                    <?= Icons::svg('chevron-left') ?>
+                </a>
+            <?php else: ?>
+                <a href="/library" class="appbar-brand" aria-label="Mythos Library">
+                    <span class="brand-monogram brand-monogram-sm" aria-hidden="true">M</span>
+                </a>
+            <?php endif; ?>
+            <div class="appbar-title"><?= $e($appBarTitle) ?></div>
+
+            <!-- Desktop / wide layout brand + navigation -->
             <a href="/library" class="brand-link">
                 <span class="brand-monogram brand-monogram-sm" aria-hidden="true">M</span>
                 <span class="brand-name">Mythos Library</span>
             </a>
 
             <nav class="main-nav" aria-label="Primary navigation">
-                <a href="/library" class="nav-link<?= ($activeNav ?? '') === 'library' ? ' is-active' : '' ?>">Bookshelf</a>
-                <a href="/manage" class="nav-link<?= ($activeNav ?? '') === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
+                <a href="/library" class="nav-link<?= $activeNav === 'library' ? ' is-active' : '' ?>">Bookshelf</a>
+                <a href="/reading" class="nav-link">Continue Reading</a>
+                <a href="/manage" class="nav-link<?= $activeNav === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
                 <span class="nav-link is-disabled" title="Available in Phase 4">Collections</span>
                 <span class="nav-link is-disabled" title="Available in Phase 5">Statistics</span>
             </nav>
 
             <div class="topbar-actions">
-                <button type="button" id="theme-toggle" class="btn btn-ghost" aria-label="Toggle light or dark theme">
+                <button type="button" class="btn btn-ghost topbar-theme" data-theme-toggle aria-label="Toggle light or dark theme">
                     <span data-theme-label>Light Theme</span>
                 </button>
 
                 <form method="post" action="/logout" class="inline-form">
                     <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
-                    <button type="submit" class="btn btn-outline">Lock Library</button>
+                    <button type="submit" class="btn btn-outline topbar-lock">Lock Library</button>
+                    <button type="submit" class="appbar-btn appbar-lock" aria-label="Lock library">
+                        <?= Icons::svg('lock') ?>
+                    </button>
                 </form>
             </div>
         </div>
     </header>
 
-    <main class="page-main">
+    <main class="page-main" id="main-content">
         <?php if (!empty($flashes) && is_array($flashes)): ?>
             <div class="flash-stack" role="status" aria-live="polite">
                 <?php foreach ($flashes as $flash): ?>
@@ -71,5 +111,67 @@
 
         <?= $content ?>
     </main>
+
+    <!-- Native-style bottom tab bar (phones & small tablets) -->
+    <nav class="tabbar" aria-label="App navigation">
+        <a href="/library" class="tab<?= $activeNav === 'library' ? ' is-active' : '' ?>"<?= $activeNav === 'library' ? ' aria-current="page"' : '' ?>>
+            <?= Icons::svg('library', 'icon tab-icon') ?>
+            <span class="tab-label">Shelf</span>
+        </a>
+        <a href="/reading" class="tab">
+            <?= Icons::svg('book-open', 'icon tab-icon') ?>
+            <span class="tab-label">Reading</span>
+        </a>
+        <a href="/manage" class="tab<?= $activeNav === 'manage' ? ' is-active' : '' ?>"<?= $activeNav === 'manage' ? ' aria-current="page"' : '' ?>>
+            <?= Icons::svg('plus-circle', 'icon tab-icon') ?>
+            <span class="tab-label">Add</span>
+        </a>
+        <button type="button" class="tab" id="more-open" aria-haspopup="dialog" aria-controls="more-sheet">
+            <?= Icons::svg('more', 'icon tab-icon') ?>
+            <span class="tab-label">More</span>
+        </button>
+    </nav>
+
+    <!-- "More" bottom sheet -->
+    <div class="sheet-root" id="more-sheet" hidden>
+        <div class="sheet-scrim" data-sheet-close></div>
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title">
+            <div class="sheet-handle" aria-hidden="true"></div>
+            <h2 class="sheet-title" id="more-sheet-title">More</h2>
+
+            <ul class="sheet-list">
+                <li>
+                    <button type="button" class="sheet-item" data-theme-toggle>
+                        <span class="sheet-item-icon sheet-icon-dark"><?= Icons::svg('moon') ?></span>
+                        <span class="sheet-item-icon sheet-icon-light"><?= Icons::svg('sun') ?></span>
+                        <span class="sheet-item-text" data-theme-label>Light Theme</span>
+                    </button>
+                </li>
+                <li>
+                    <span class="sheet-item is-disabled">
+                        <span class="sheet-item-icon"><?= Icons::svg('folder') ?></span>
+                        <span class="sheet-item-text">Collections</span>
+                        <span class="sheet-item-badge">Phase 4</span>
+                    </span>
+                </li>
+                <li>
+                    <span class="sheet-item is-disabled">
+                        <span class="sheet-item-icon"><?= Icons::svg('chart') ?></span>
+                        <span class="sheet-item-text">Statistics</span>
+                        <span class="sheet-item-badge">Phase 5</span>
+                    </span>
+                </li>
+                <li>
+                    <form method="post" action="/logout">
+                        <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                        <button type="submit" class="sheet-item sheet-item-danger">
+                            <span class="sheet-item-icon"><?= Icons::svg('lock') ?></span>
+                            <span class="sheet-item-text">Lock Library</span>
+                        </button>
+                    </form>
+                </li>
+            </ul>
+        </div>
+    </div>
 </body>
 </html>

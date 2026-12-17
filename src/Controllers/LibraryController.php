@@ -11,6 +11,7 @@ use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\ReadingRepository;
 use Throwable;
 
 final class LibraryController
@@ -18,9 +19,11 @@ final class LibraryController
     private Config $config;
     private BookRepository $books;
     private View $view;
+    private ?ReadingRepository $reading;
 
-    public function __construct(Config $config, BookRepository $books, View $view)
+    public function __construct(Config $config, BookRepository $books, View $view, ?ReadingRepository $reading = null)
     {
+        $this->reading = $reading;
         $this->config = $config;
         $this->books = $books;
         $this->view = $view;
@@ -49,6 +52,17 @@ final class LibraryController
             error_log('[Mythos Library Index] ' . $e->getMessage());
         }
 
+        $progressByBook = [];
+        $continueReading = [];
+        if ($this->reading !== null) {
+            try {
+                $progressByBook = $this->reading->latestPercentByBook();
+                $continueReading = $this->reading->continueReading(8);
+            } catch (Throwable $e) {
+                error_log('[Mythos Library Progress] ' . $e->getMessage());
+            }
+        }
+
         $html = $this->view->render('library/index', [
             'pageTitle' => 'Bookshelf — Mythos Library',
             'activeNav' => 'library',
@@ -59,6 +73,8 @@ final class LibraryController
             'bookCount' => count($bookList),
             'viewMode' => $viewMode,
             'currentSort' => $sort,
+            'progressByBook' => $progressByBook,
+            'continueReading' => $continueReading,
         ], 'layouts/base');
 
         return Response::html($html);

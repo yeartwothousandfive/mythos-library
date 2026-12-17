@@ -6,6 +6,11 @@ use Mythos\Services\FileValidator;
 /** @var int $bookCount */
 /** @var string $viewMode */
 /** @var string $currentSort */
+/** @var array<int, float> $progressByBook */
+/** @var list<array<string, mixed>> $continueReading */
+
+$progressByBook = $progressByBook ?? [];
+$continueReading = $continueReading ?? [];
 ?>
 
 <section class="library-header">
@@ -38,6 +43,32 @@ use Mythos\Services\FileValidator;
         <a href="/manage" class="btn btn-primary">+ Upload Book</a>
     </div>
 </section>
+
+<?php if ($continueReading !== []): ?>
+    <section class="continue-section" aria-label="Continue reading">
+        <h2 class="section-heading">Continue Reading</h2>
+        <div class="continue-rail">
+            <?php foreach ($continueReading as $item): ?>
+                <a href="/books/<?= $e((string) $item['id']) ?>/read" class="continue-card">
+                    <div class="continue-cover">
+                        <?php if (!empty($item['cover_storage_key'])): ?>
+                            <img src="/books/<?= $e((string) $item['id']) ?>/cover" alt="" class="book-cover-img" loading="lazy">
+                        <?php else: ?>
+                            <div class="book-cover-placeholder">
+                                <span class="placeholder-spine" aria-hidden="true"></span>
+                                <span class="placeholder-title"><?= $e((string) $item['title']) ?></span>
+                            </div>
+                        <?php endif; ?>
+                        <progress class="cover-progress" max="100" value="<?= $e((string) round((float) $item['progress_percent'])) ?>"
+                                  aria-label="<?= $e((string) round((float) $item['progress_percent'])) ?>% read"></progress>
+                    </div>
+                    <p class="continue-title"><?= $e((string) $item['title']) ?></p>
+                    <p class="continue-meta"><?= $e((string) round((float) $item['progress_percent'])) ?>% &middot; <?= $e(strtoupper((string) $item['format'])) ?></p>
+                </a>
+            <?php endforeach; ?>
+        </div>
+    </section>
+<?php endif; ?>
 
 <?php if ($bookCount === 0): ?>
     <section class="empty-shelf-card" aria-label="Empty bookshelf">
@@ -119,6 +150,7 @@ use Mythos\Services\FileValidator;
                             </td>
                             <td class="text-muted"><?= $e(FileValidator::formatBytes((int) $book['total_size_bytes'])) ?></td>
                             <td class="col-actions">
+                                <a href="/books/<?= $e((string) $book['id']) ?>/read" class="btn btn-primary btn-sm">Read</a>
                                 <a href="/books/<?= $e((string) $book['id']) ?>" class="btn btn-ghost btn-sm">Details</a>
                                 <a href="/books/<?= $e((string) $book['id']) ?>/edit" class="btn btn-outline btn-sm">Edit</a>
                             </td>
@@ -155,6 +187,11 @@ use Mythos\Services\FileValidator;
                         <span class="cover-format-tag"><?= $e($primaryFmt) ?></span>
                         <?php if (!empty($book['is_favorite'])): ?>
                             <span class="cover-fav-badge" title="Favorite" aria-label="Favorite">&#9733;</span>
+                        <?php endif; ?>
+                        <?php $cardPercent = $progressByBook[(int) $book['id']] ?? null; ?>
+                        <?php if ($cardPercent !== null && $cardPercent > 0 && $cardPercent < 99 && $status !== 'finished'): ?>
+                            <progress class="cover-progress" max="100" value="<?= $e((string) round($cardPercent)) ?>"
+                                      aria-label="<?= $e((string) round($cardPercent)) ?>% read"></progress>
                         <?php endif; ?>
                     </div>
 

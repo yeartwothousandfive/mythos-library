@@ -8,6 +8,7 @@ use Mythos\Config\Config;
 use Mythos\Controllers\AuthController;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
+use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Database;
@@ -17,6 +18,7 @@ use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\ReadingRepository;
 use Mythos\Storage\StorageFactory;
 
 $rootDir = dirname(__DIR__);
@@ -41,11 +43,13 @@ try {
 
     $storage = StorageFactory::create($config);
     $bookRepository = new BookRepository($pdo);
+    $readingRepository = new ReadingRepository($pdo);
 
     $authController = new AuthController($config, $auth, $view);
-    $libraryController = new LibraryController($config, $bookRepository, $view);
-    $bookController = new BookController($config, $bookRepository, $storage, $view);
+    $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository);
+    $bookController = new BookController($config, $bookRepository, $storage, $view, $readingRepository);
     $uploadController = new UploadController($config, $bookRepository, $storage);
+    $readerController = new ReaderController($config, $bookRepository, $readingRepository, $storage, $view);
 
     $router = new Router();
 
@@ -76,6 +80,14 @@ try {
     $router->get('/books/{id}/files/{fileId}/download', [$bookController, 'downloadFile'], requireAuth: true);
     $router->post('/books/{id}/files/{fileId}/primary', [$bookController, 'setPrimaryFile'], requireAuth: true);
     $router->post('/books/{id}/files/{fileId}/delete', [$bookController, 'deleteFile'], requireAuth: true);
+
+    // Built-in readers & format-specific progress (Phase 3)
+    $router->get('/reading', [$readerController, 'resume'], requireAuth: true);
+    $router->get('/books/{id}/read', [$readerController, 'read'], requireAuth: true);
+    $router->get('/books/{id}/files/{fileId}/raw', [$readerController, 'raw'], requireAuth: true);
+    $router->get('/api/books/{id}/files/{fileId}/source', [$readerController, 'source'], requireAuth: true);
+    $router->post('/api/books/{id}/progress', [$readerController, 'saveProgress'], requireAuth: true);
+    $router->post('/api/reader/preferences', [$readerController, 'savePreferences'], requireAuth: true);
 
     // Direct-to-R2 Upload API (Phase 2)
     $router->post('/api/uploads/init', [$uploadController, 'init'], requireAuth: true);

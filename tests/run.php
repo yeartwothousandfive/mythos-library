@@ -8,6 +8,7 @@ require_once __DIR__ . '/../src/autoload.php';
 use Mythos\Config\Config;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
+use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
@@ -17,6 +18,7 @@ use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\ReadingRepository;
 use Mythos\Services\BookExtractor;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\LocalStorage;
@@ -140,7 +142,7 @@ function removeDirRecursive(string $dir): void
     @rmdir($dir);
 }
 
-echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2) ===\n\n";
+echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2 + Phase 3) ===\n\n";
 
 // 1. Test open-redirect protection on next path
 echo "1. Auth::sanitizeNextPath()\n";
@@ -286,6 +288,7 @@ try {
         $pdo->exec('CREATE TABLE book_genres (book_id INTEGER NOT NULL, genre_id INTEGER NOT NULL, PRIMARY KEY (book_id, genre_id))');
         $pdo->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)');
         $pdo->exec('CREATE TABLE book_tags (book_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (book_id, tag_id))');
+        $pdo->exec('CREATE TABLE reading_progress (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NOT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, progress_percent REAL NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (book_id, format))');
 
         // RateLimiter tests
         $limiter = new RateLimiter($pdo, $config->appKey());
@@ -312,14 +315,22 @@ try {
         $view = new View(dirname(__DIR__) . '/templates');
         $storage = new LocalStorage($tmpDir . '/storage', $config->appKey());
         $repo = new BookRepository($pdo);
-        $libCtrl = new LibraryController($config, $repo, $view);
-        $bookCtrl = new BookController($config, $repo, $storage, $view);
+        $readingRepo = new ReadingRepository($pdo);
+        $libCtrl = new LibraryController($config, $repo, $view, $readingRepo);
+        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo);
         $uploadCtrl = new UploadController($config, $repo, $storage);
+        $readerCtrl = new ReaderController($config, $repo, $readingRepo, $storage, $view);
 
         $router = new Router();
         $router->get('/library', [$libCtrl, 'index'], requireAuth: true);
+        $router->get('/reading', [$readerCtrl, 'resume'], requireAuth: true);
         $router->get('/manage', [$bookCtrl, 'manage'], requireAuth: true);
         $router->get('/books/{id}', [$bookCtrl, 'show'], requireAuth: true);
+        $router->get('/books/{id}/read', [$readerCtrl, 'read'], requireAuth: true);
+        $router->get('/books/{id}/files/{fileId}/raw', [$readerCtrl, 'raw'], requireAuth: true);
+        $router->get('/api/books/{id}/files/{fileId}/source', [$readerCtrl, 'source'], requireAuth: true);
+        $router->post('/api/books/{id}/progress', [$readerCtrl, 'saveProgress'], requireAuth: true);
+        $router->post('/api/reader/preferences', [$readerCtrl, 'savePreferences'], requireAuth: true);
         $router->get('/books/{id}/edit', [$bookCtrl, 'editForm'], requireAuth: true);
         $router->get('/books/{id}/cover', [$bookCtrl, 'cover'], requireAuth: true);
         $router->post('/books/{id}/edit', [$bookCtrl, 'update'], requireAuth: true);
@@ -458,6 +469,93 @@ try {
         $dlRes = $router->dispatch(new Request('GET', "/books/{$bookId}/files/{$secondFileId}/download"), $auth, $view);
         assertTrue($dlRes->status() === 200 && $dlRes->body() === $txtBytes, 'Authenticated download serves attached file');
 
+        // Phase 3: Built-in readers, format-specific progress, reader preferences & mobile shell
+        echo "\n8. Phase 3 Readers, format-specific progress & mobile app shell\n";
+
+        assertTrue(ReaderController::engineForFormat('epub') === 'foliate', 'EPUB routes to foliate-js engine');
+        assertTrue(ReaderController::engineForFormat('cbz') === 'foliate', 'CBZ routes to foliate-js engine');
+        assertTrue(ReaderController::engineForFormat('mobi') === 'foliate', 'MOBI routes to foliate-js engine');
+        assertTrue(ReaderController::engineForFormat('pdf') === 'pdf', 'PDF routes to PDF.js engine');
+        assertTrue(ReaderController::engineForFormat('txt') === 'txt', 'TXT routes to plain-text engine');
+        assertTrue(ReaderController::engineForFormat('cbr') === 'unsupported', 'CBR reports clean unsupported fallback');
+
+        // /reading redirects to /library before any book is in progress
+        $emptyResumeRes = $router->dispatch(new Request('GET', '/reading'), $auth, $view);
+        assertTrue($emptyResumeRes->status() === 302 && $emptyResumeRes->header('Location') === '/library', 'GET /reading redirects to /library when nothing is in progress');
+
+        // Opening the EPUB reader renders foliate engine, strict reader CSP, and marks book as reading
+        $primaryFileId = (int) $savedBook['files'][0]['id'];
+        $epubReadRes = $router->dispatch(new Request('GET', "/books/{$bookId}/read"), $auth, $view);
+        assertTrue($epubReadRes->status() === 200 && str_contains($epubReadRes->body(), 'data-engine="foliate"') && str_contains($epubReadRes->body(), 'id="reader-mini"'), 'GET /books/{id}/read renders foliate reader shell');
+        $readerCsp = (string) $epubReadRes->header('Content-Security-Policy');
+        assertTrue(str_contains($readerCsp, "frame-src 'self' blob:") && str_contains($readerCsp, "frame-ancestors 'self'") && str_contains($readerCsp, "script-src 'self' 'wasm-unsafe-eval'") && str_contains($readerCsp, "object-src 'none'") && $epubReadRes->header('X-Frame-Options') === 'SAMEORIGIN', 'Reader page sends hardened reader CSP allowing same-origin blob/srcdoc chapter frames');
+        assertTrue($repo->findBookById($bookId)['reading_status'] === 'reading', 'Opening reader transitions not_started book to reading');
+
+        // Opening the attached TXT format specifically switches to the txt engine
+        $txtReadRes = $router->dispatch(new Request('GET', "/books/{$bookId}/read", ['file' => (string) $secondFileId]), $auth, $view);
+        assertTrue($txtReadRes->status() === 200 && str_contains($txtReadRes->body(), 'data-engine="txt"'), 'GET /books/{id}/read?file={txtId} selects TXT engine');
+
+        // Reader source API & inline raw stream
+        $srcRes = $router->dispatch(new Request('GET', "/api/books/{$bookId}/files/{$secondFileId}/source", [], [], ['accept' => 'application/json']), $auth, $view);
+        $srcData = json_decode($srcRes->body(), true);
+        assertTrue($srcRes->status() === 200 && ($srcData['url'] ?? '') === "/books/{$bookId}/files/{$secondFileId}/raw", 'Reader source API returns inline raw URL for local storage');
+        $rawRes = $router->dispatch(new Request('GET', "/books/{$bookId}/files/{$secondFileId}/raw"), $auth, $view);
+        assertTrue($rawRes->status() === 200 && $rawRes->header('Content-Disposition') === 'inline' && $rawRes->body() === $txtBytes, 'Inline raw endpoint streams file bytes for reader');
+
+        // Save format-specific progress independently for EPUB and TXT on the same book
+        $badCsrfProg = $router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => 'wrong'], '127.0.0.1', false, json_encode(['format' => 'epub', 'position' => ['cfi' => 'epubcfi(/6/4)']])), $auth, $view);
+        assertTrue($badCsrfProg->status() === 403, 'Progress API rejects invalid CSRF token with 403');
+
+        $epubProgRes = $router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'epub',
+            'file_id' => $primaryFileId,
+            'position' => ['cfi' => 'epubcfi(/6/8!/4/2/1:0)', 'fraction' => 0.42],
+            'label' => 'Chapter 4',
+            'percent' => 42.0,
+        ])), $auth, $view);
+        assertTrue($epubProgRes->status() === 200, 'Saves EPUB CFI reading progress');
+
+        $txtProgRes = $router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'txt',
+            'file_id' => $secondFileId,
+            'position' => ['paraIndex' => 18, 'fraction' => 0.75],
+            'label' => 'Para 19 / 25',
+            'percent' => 75.0,
+        ])), $auth, $view);
+        assertTrue($txtProgRes->status() === 200, 'Saves TXT paragraph reading progress for same book');
+
+        $savedProgress = $readingRepo->progressForBook($bookId);
+        assertTrue(isset($savedProgress['epub'], $savedProgress['txt']), 'Keeps independent saved progress per format on the same book');
+        assertTrue(($savedProgress['epub']['position']['cfi'] ?? '') === 'epubcfi(/6/8!/4/2/1:0)' && (int) ($savedProgress['txt']['position']['paraIndex'] ?? 0) === 18, 'Preserves exact format-specific position payloads');
+
+        // /reading now resumes straight into this book
+        $resumeRes = $router->dispatch(new Request('GET', '/reading'), $auth, $view);
+        assertTrue($resumeRes->status() === 302 && $resumeRes->header('Location') === "/books/{$bookId}/read", 'GET /reading jumps straight into the most recently read book');
+
+        // Bookshelf shows Continue Reading rail + native mobile tab bar & PWA manifest
+        $libWithProg = $router->dispatch(new Request('GET', '/library'), $auth, $view);
+        assertTrue(str_contains($libWithProg->body(), 'Continue Reading') && str_contains($libWithProg->body(), 'class="tabbar"') && str_contains($libWithProg->body(), 'manifest.webmanifest'), 'Bookshelf renders Continue Reading rail, mobile tabbar, and PWA manifest');
+
+        // Book details shows Continue Reading CTA and mobile back navigation
+        $detailWithProg = $router->dispatch(new Request('GET', "/books/{$bookId}"), $auth, $view);
+        assertTrue(str_contains($detailWithProg->body(), 'Continue Reading') && str_contains($detailWithProg->body(), 'data-back'), 'Book detail renders Continue Reading CTA and mobile back button');
+
+        // Reader preferences API validates & clamps values
+        $prefRes = $router->dispatch(new Request('POST', '/api/reader/preferences', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'preferences' => ['theme' => 'sepia', 'fontSize' => 999, 'fontFamily' => 'serif', 'lineHeight' => 1.8, 'flow' => 'scrolled', 'mangaMode' => true],
+        ])), $auth, $view);
+        $prefData = json_decode($prefRes->body(), true);
+        assertTrue($prefRes->status() === 200 && ($prefData['preferences']['theme'] ?? '') === 'sepia' && ($prefData['preferences']['fontSize'] ?? 0) === 260 && ($prefData['preferences']['mangaMode'] ?? false) === true, 'Reader preferences API clamps and persists settings');
+
+        // Reaching >= 99% marks book as finished automatically
+        $finishProgRes = $router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'epub',
+            'file_id' => $primaryFileId,
+            'position' => ['cfi' => 'epubcfi(/6/20!/4/2/1:0)', 'fraction' => 0.995],
+            'percent' => 99.5,
+        ])), $auth, $view);
+        assertTrue($finishProgRes->status() === 200 && $repo->findBookById($bookId)['reading_status'] === 'finished', 'Reaching >= 99% automatically marks book as finished');
+
         // Toggle favorite & update reading status
         $favRes = $router->dispatch(new Request('POST', "/books/{$bookId}/favorite", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf]), $auth, $view);
         assertTrue(json_decode($favRes->body(), true)['is_favorite'] === true, 'Favorite toggle marks book as favorite');
@@ -493,6 +591,8 @@ try {
         // Lock destroys session and blocks again
         $auth->lock();
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'After lock(), GET /manage is immediately blocked again');
+        assertTrue($router->dispatch(new Request('GET', "/books/{$bookId}/read"), $auth, $view)->status() === 302, 'After lock(), GET /books/{id}/read is immediately blocked');
+        assertTrue($router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), POST /api/books/{id}/progress returns 401 JSON');
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }

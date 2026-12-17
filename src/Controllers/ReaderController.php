@@ -1,0 +1,345 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mythos\Controllers;
+
+use Mythos\Config\Config;
+use Mythos\Core\Csrf;
+use Mythos\Core\Flash;
+use Mythos\Core\Request;
+use Mythos\Core\Response;
+use Mythos\Core\View;
+use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\ReadingRepository;
+use Mythos\Services\FileValidator;
+use Mythos\Storage\StorageInterface;
+use Throwable;
+
+/**
+ * Phase 3 — built-in readers (EPUB/MOBI/CBZ via foliate-js, PDF via PDF.js, plain TXT)
+ * and format-specific progress saving.
+ */
+final class ReaderController
+{
+    private Config $config;
+    private BookRepository $books;
+    private ReadingRepository $reading;
+    private StorageInterface $storage;
+    private View $view;
+
+    public function __construct(
+        Config $config,
+        BookRepository $books,
+        ReadingRepository $reading,
+        StorageInterface $storage,
+        View $view
+    ) {
+        $this->config = $config;
+        $this->books = $books;
+        $this->reading = $reading;
+        $this->storage = $storage;
+        $this->view = $view;
+    }
+
+    /**
+     * Maps a stored format to the reader engine that renders it.
+     */
+    public static function engineForFormat(string $format): string
+    {
+        return match ($format) {
+            'epub', 'mobi', 'cbz' => 'foliate',
+            'pdf' => 'pdf',
+            'txt' => 'txt',
+            default => 'unsupported', // CBR (RAR) archives cannot be unpacked in the browser
+        };
+    }
+
+    /**
+     * GET /reading — the "Reading" tab: jump straight back into the last unfinished book.
+     */
+    public function resume(Request $request): Response
+    {
+        $last = null;
+        try {
+            $last = $this->reading->lastReading();
+        } catch (Throwable $e) {
+            error_log('[Mythos Reader] resume lookup failed: ' . $e->getMessage());
+        }
+
+        if ($last === null) {
+            Flash::set('info', 'Nothing in progress yet. Open a book from your shelf to start reading.');
+            return Response::redirect('/library');
+        }
+
+        return Response::redirect('/books/' . (int) $last['id'] . '/read');
+    }
+
+    /**
+     * GET /books/{id}/read[?file={fileId}] — full-screen reader.
+     *
+     * @param array<string, string> $params
+     */
+    public function read(Request $request, array $params): Response
+    {
+        $bookId = $this->parseId($params['id'] ?? null);
+        $book = $bookId !== null ? $this->books->findBookById($bookId) : null;
+        if ($book === null) {
+            return $this->notFound();
+        }
+
+        $files = $book['files'] ?? [];
+        if ($files === []) {
+            Flash::set('warning', 'This book has no readable file attached yet.');
+            return Response::redirect('/books/' . $bookId);
+        }
+
+        $file = null;
+        $requestedFileId = $this->parseId($request->query('file'));
+        if ($requestedFileId !== null) {
+            foreach ($files as $candidate) {
+                if ((int) $candidate['id'] === $requestedFileId) {
+                    $file = $candidate;
+                    break;
+                }
+            }
+        }
+        if ($file === null) {
+            $file = $this->pickDefaultFile($files, $this->reading->progressForBook($bookId));
+        }
+
+        $format = (string) $file['format'];
+        $engine = self::engineForFormat($format);
+        $progress = $this->reading->progressForBook($bookId)[$format] ?? null;
+
+        // Opening a book counts as "reading" (updates last opened + status) even before the first page turn.
+        try {
+            $this->reading->markOpened($bookId);
+        } catch (Throwable $e) {
+            error_log('[Mythos Reader] markOpened failed: ' . $e->getMessage());
+        }
+
+        $readableFiles = array_map(static fn (array $f): array => [
+            'id' => (int) $f['id'],
+            'format' => (string) $f['format'],
+            'name' => (string) $f['original_filename'],
+            'active' => (int) $f['id'] === (int) $file['id'],
+        ], $files);
+
+        $html = $this->view->render('reader/show', [
+            'pageTitle' => $book['title'] . ' — Mythos Library',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+            'book' => $book,
+            'file' => $file,
+            'engine' => $engine,
+            'format' => $format,
+            'progress' => $progress,
+            'preferences' => $this->reading->preferences(),
+            'readableFiles' => $readableFiles,
+            'extraScripts' => [],
+        ], 'layouts/reader');
+
+        return Response::html($html)
+            ->withHeader('X-Frame-Options', 'SAMEORIGIN')
+            ->withHeader('Content-Security-Policy', Response::readerContentSecurityPolicy());
+    }
+
+    /**
+     * GET /api/books/{id}/files/{fileId}/source — where the browser should fetch the book bytes from.
+     *
+     * @param array<string, string> $params
+     */
+    public function source(Request $request, array $params): Response
+    {
+        $file = $this->resolveFile($params);
+        if ($file === null) {
+            return Response::json(['error' => 'File not found.'], 404);
+        }
+
+        $bookId = (int) $file['book_id'];
+        $fileId = (int) $file['id'];
+
+        if ($this->storage->isLocal()) {
+            $url = "/books/{$bookId}/files/{$fileId}/raw";
+        } else {
+            try {
+                // Not a "download": no attachment disposition, so the browser can read it with fetch().
+                $url = $this->storage->presignGet((string) $file['storage_key'], 900, null);
+            } catch (Throwable $e) {
+                error_log('[Mythos Reader] presign failed: ' . $e->getMessage());
+                return Response::json(['error' => 'Could not prepare this file for reading.'], 502);
+            }
+        }
+
+        return Response::json([
+            'url' => $url,
+            'size' => (int) $file['file_size_bytes'],
+            'format' => (string) $file['format'],
+            'filename' => FileValidator::sanitizeFilename((string) $file['original_filename']),
+            'mime' => (string) $file['mime_type'],
+        ]);
+    }
+
+    /**
+     * GET /books/{id}/files/{fileId}/raw — inline stream for the local dev storage backend only.
+     * (With R2 the reader fetches a short-lived presigned URL instead.)
+     *
+     * @param array<string, string> $params
+     */
+    public function raw(Request $request, array $params): Response
+    {
+        $file = $this->resolveFile($params);
+        if ($file === null || !$this->storage->isLocal()) {
+            return $this->notFound();
+        }
+
+        $bytes = $this->storage->getObject((string) $file['storage_key']);
+        if ($bytes === null) {
+            return $this->notFound();
+        }
+
+        return Response::binary($bytes, (string) $file['mime_type'], [
+            'Content-Disposition' => 'inline',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
+    /**
+     * POST /api/books/{id}/progress — saves the reading position for one format.
+     *
+     * @param array<string, string> $params
+     */
+    public function saveProgress(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            return Response::json(['error' => 'Invalid CSRF token.'], 403);
+        }
+
+        $bookId = $this->parseId($params['id'] ?? null);
+        $book = $bookId !== null ? $this->books->findBookById($bookId) : null;
+        if ($book === null) {
+            return Response::json(['error' => 'Book not found.'], 404);
+        }
+
+        $body = $request->jsonBody();
+        $format = strtolower(trim((string) ($body['format'] ?? '')));
+        if (!in_array($format, ReadingRepository::FORMATS, true)) {
+            return Response::json(['error' => 'Unknown format.'], 422);
+        }
+
+        $position = $body['position'] ?? null;
+        if (!is_array($position) || $position === []) {
+            return Response::json(['error' => 'Missing reading position.'], 422);
+        }
+
+        $fileId = null;
+        if (isset($body['file_id']) && is_numeric($body['file_id'])) {
+            $candidate = (int) $body['file_id'];
+            foreach ($book['files'] as $f) {
+                if ((int) $f['id'] === $candidate && (string) $f['format'] === $format) {
+                    $fileId = $candidate;
+                    break;
+                }
+            }
+        }
+
+        $label = isset($body['label']) && is_string($body['label']) ? trim($body['label']) : null;
+        $percent = isset($body['percent']) && is_numeric($body['percent']) ? (float) $body['percent'] : null;
+
+        $saved = $this->reading->saveProgress(
+            (int) $book['id'],
+            $fileId,
+            $format,
+            $position,
+            $label !== '' ? $label : null,
+            $percent
+        );
+
+        if (!$saved) {
+            return Response::json(['error' => 'Reading position was rejected.'], 422);
+        }
+
+        return Response::json(['ok' => true]);
+    }
+
+    /**
+     * POST /api/reader/preferences — saves font size, theme, flow, etc. for every device.
+     */
+    public function savePreferences(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            return Response::json(['error' => 'Invalid CSRF token.'], 403);
+        }
+
+        $body = $request->jsonBody();
+        $partial = isset($body['preferences']) && is_array($body['preferences']) ? $body['preferences'] : [];
+        $saved = $this->reading->updatePreferences($partial);
+
+        return Response::json(['ok' => true, 'preferences' => $saved]);
+    }
+
+    /**
+     * Prefers the format the user read most recently; otherwise the primary file.
+     *
+     * @param list<array<string, mixed>> $files
+     * @param array<string, array<string, mixed>> $progressByFormat
+     * @return array<string, mixed>
+     */
+    private function pickDefaultFile(array $files, array $progressByFormat): array
+    {
+        if ($progressByFormat !== []) {
+            $latestFormat = (string) array_key_first($progressByFormat); // already ordered newest first
+            foreach ($files as $f) {
+                if ((string) $f['format'] === $latestFormat) {
+                    return $f;
+                }
+            }
+        }
+
+        // Prefer a format we can actually render over e.g. a primary CBR.
+        foreach ($files as $f) {
+            if (self::engineForFormat((string) $f['format']) !== 'unsupported') {
+                return $f;
+            }
+        }
+
+        return $files[0];
+    }
+
+    /**
+     * @param array<string, string> $params
+     * @return array<string, mixed>|null
+     */
+    private function resolveFile(array $params): ?array
+    {
+        $bookId = $this->parseId($params['id'] ?? null);
+        $fileId = $this->parseId($params['fileId'] ?? null);
+        if ($bookId === null || $fileId === null) {
+            return null;
+        }
+
+        return $this->books->findFileById($bookId, $fileId);
+    }
+
+    private function parseId(?string $raw): ?int
+    {
+        if ($raw === null || !ctype_digit($raw)) {
+            return null;
+        }
+        $id = (int) $raw;
+
+        return $id > 0 ? $id : null;
+    }
+
+    private function notFound(): Response
+    {
+        $html = $this->view->render('errors/404', [
+            'pageTitle' => 'Not Found — Mythos Library',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+        ], 'layouts/base');
+
+        return Response::html($html, 404);
+    }
+}
