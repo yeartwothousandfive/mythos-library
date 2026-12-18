@@ -71,8 +71,8 @@ $backHref = $backHref ?? null;
             <nav class="main-nav" aria-label="Primary navigation">
                 <a href="/library" class="nav-link<?= $activeNav === 'library' ? ' is-active' : '' ?>">Bookshelf</a>
                 <a href="/reading" class="nav-link">Continue Reading</a>
+                <a href="/collections" class="nav-link<?= $activeNav === 'collections' ? ' is-active' : '' ?>">Collections</a>
                 <a href="/manage" class="nav-link<?= $activeNav === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
-                <span class="nav-link is-disabled" title="Available in Phase 4">Collections</span>
                 <span class="nav-link is-disabled" title="Available in Phase 5">Statistics</span>
             </nav>
 
@@ -122,6 +122,10 @@ $backHref = $backHref ?? null;
             <?= Icons::svg('book-open', 'icon tab-icon') ?>
             <span class="tab-label">Reading</span>
         </a>
+        <a href="/collections" class="tab<?= $activeNav === 'collections' ? ' is-active' : '' ?>"<?= $activeNav === 'collections' ? ' aria-current="page"' : '' ?>>
+            <?= Icons::svg('folder', 'icon tab-icon') ?>
+            <span class="tab-label">Browse</span>
+        </a>
         <a href="/manage" class="tab<?= $activeNav === 'manage' ? ' is-active' : '' ?>"<?= $activeNav === 'manage' ? ' aria-current="page"' : '' ?>>
             <?= Icons::svg('plus-circle', 'icon tab-icon') ?>
             <span class="tab-label">Add</span>
@@ -141,18 +145,41 @@ $backHref = $backHref ?? null;
 
             <ul class="sheet-list">
                 <li>
+                    <a href="/collections" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('folder') ?></span>
+                        <span class="sheet-item-text">Collections</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/series" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('layers') ?></span>
+                        <span class="sheet-item-text">Series</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/authors" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('user') ?></span>
+                        <span class="sheet-item-text">Authors</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/genres" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('bookmark') ?></span>
+                        <span class="sheet-item-text">Genres</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/tags" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('tag') ?></span>
+                        <span class="sheet-item-text">Tags</span>
+                    </a>
+                </li>
+                <li>
                     <button type="button" class="sheet-item" data-theme-toggle>
                         <span class="sheet-item-icon sheet-icon-dark"><?= Icons::svg('moon') ?></span>
                         <span class="sheet-item-icon sheet-icon-light"><?= Icons::svg('sun') ?></span>
                         <span class="sheet-item-text" data-theme-label>Light Theme</span>
                     </button>
-                </li>
-                <li>
-                    <span class="sheet-item is-disabled">
-                        <span class="sheet-item-icon"><?= Icons::svg('folder') ?></span>
-                        <span class="sheet-item-text">Collections</span>
-                        <span class="sheet-item-badge">Phase 4</span>
-                    </span>
                 </li>
                 <li>
                     <span class="sheet-item is-disabled">

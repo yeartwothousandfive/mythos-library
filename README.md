@@ -2,7 +2,7 @@
 
 A private, single-user, **6-digit PIN-protected** personal digital library designed for reading, organizing, searching, and annotating personal ebooks and comics across devices.
 
-## Current Status: Phase 3 — Built-In Readers & Native Mobile App Navigation
+## Current Status: Phase 4 — Organization, Collections, Sorting, Filtering & Search
 
 ### Implemented in Phase 1 — Project Foundation
 - **Docker + PHP 8.3** deployment setup ready for Render (`Dockerfile`, `docker/entrypoint.sh`, `docker/apache.conf`, `docker/php.ini`).
@@ -29,8 +29,13 @@ A private, single-user, **6-digit PIN-protected** personal digital library desig
 - **Per-Format Reading Progress & Synced Preferences** (`database/migrations/002_reading_progress_per_format.sql`, `src/Repositories/ReadingRepository.php`): Independent saved position per book and format (EPUB CFI, CBZ page index, PDF page + zoom, TXT paragraph index), automatic `not_started → reading → finished` transitions, quick `/reading` resume route, "Continue Reading" shelf rail, and synced reader settings (theme: Auto/Light/Sepia/Dark, font size, font family, line spacing, flow, justification, comic fit, manga mode).
 - **Native Mobile App Navigation & PWA Shell** (`public/assets/css/shell.css`, `public/assets/js/app-shell.js`, `public/manifest.webmanifest`, `public/sw.js`, `public/icons/`): Installable standalone PWA manifest & icons, privacy-safe static-asset-only service worker, safe-area inset support, translucent mobile app bar with hierarchical back navigation, fixed 4-tab bottom navigation bar (**Shelf / Reading / Add / More**), swipe-to-dismiss bottom sheets, and smooth cross-page view transitions.
 
+### Implemented in Phase 4 — Organization, Collections, Sorting, Filtering & Search
+- **Multi-Word Search & Instant Quick Search** (`src/Repositories/BookRepository.php`, `src/Repositories/OrganizationRepository.php`, `public/assets/js/library.js`): Full-catalog search across title, subtitle, description, publisher, ISBN, series, authors/translators, genres, tags, and custom collections with safe wildcard escaping, `/` keyboard shortcut, and categorized instant quick-search popover (`GET /api/search`).
+- **Multi-Facet Filtering & Sorting** (`src/Controllers/LibraryController.php`, `templates/library/index.php`): Quick 1-tap shelf pills (**All / Reading / Favorites / Finished / Not Started / Paused**), expandable multi-facet filter panel (status, format, rating/unrated, collection, series, author, genre, tag, language, favorites), removable active filter pills, and 8 sort orders (**Newest Added**, **Oldest Added**, **Title A–Z / Z–A**, **Author A–Z** honoring custom sort names, **Series & Volume**, **Recently Opened**, **Highest Rated**).
+- **Custom Collections** (`src/Controllers/OrganizationController.php`, `/collections`): Create, edit, and delete custom collections with 4-cover collage cards, add/remove books from collection pages or directly from Book Details & Edit Book, and filter the bookshelf by collection — deleting a collection always preserves your books.
+- **Authors, Series, Genres & Tags Hubs** (`/series`, `/authors`, `/genres`, `/tags`): Unified Browse hub with live category counts, dedicated Series detail views with completion progress bars and volume-ordered shelves, Author detail views with custom `sort_name` editing and translator role badges, Genre & Tag rename/cleanup tools, and clickable cross-links across Book Detail and Bookshelf views.
+
 ### Upcoming Phases
-- **Phase 4:** Authors, series, genres, tags, custom collections, sorting, filtering, and search.
 - **Phase 5:** Bookmarks, notes, highlights, reading history, and personal statistics.
 - **Phase 6:** Render + TiDB Cloud + Cloudflare R2 production hardening, backup/restore verification, and final deployment docs.
 

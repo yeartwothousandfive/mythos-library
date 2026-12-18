@@ -7,14 +7,22 @@ use Mythos\Services\FileValidator;
 /** @var int $maxUploadBytes */
 /** @var bool $storageConfigured */
 /** @var array<string, array<string, mixed>> $readingProgress */
+/** @var list<array<string, mixed>> $allCollections */
 
 $readingProgress = $readingProgress ?? [];
+$allCollections = $allCollections ?? [];
 
 $bookId = (int) $book['id'];
 $authors = $book['authors'] ?? [];
+$authorItems = $book['author_items'] ?? [];
 $translators = $book['translators'] ?? [];
+$translatorItems = $book['translator_items'] ?? [];
 $genres = $book['genres'] ?? [];
+$genreItems = $book['genre_items'] ?? [];
 $tags = $book['tags'] ?? [];
+$tagItems = $book['tag_items'] ?? [];
+$bookCollections = $book['collections'] ?? [];
+$assignedCollectionIds = array_map(static fn (array $c): int => (int) $c['id'], $bookCollections);
 $files = $book['files'] ?? [];
 $status = (string) ($book['reading_status'] ?? 'not_started');
 $isFavorite = !empty($book['is_favorite']);
@@ -94,9 +102,18 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
         <header class="book-detail-header">
             <?php if (!empty($book['series_name'])): ?>
                 <p class="book-series-eyebrow">
-                    <?= $e((string) $book['series_name']) ?>
-                    <?php if ($book['series_volume'] !== null): ?>
-                        &middot; Book <?= $e(rtrim(rtrim(number_format((float) $book['series_volume'], 2, '.', ''), '0'), '.')) ?>
+                    <?php if (!empty($book['series_id'])): ?>
+                        <a href="/series/<?= $e((string) $book['series_id']) ?>" class="eyebrow-link">
+                            <?= $e((string) $book['series_name']) ?>
+                            <?php if ($book['series_volume'] !== null): ?>
+                                &middot; Book <?= $e(rtrim(rtrim(number_format((float) $book['series_volume'], 2, '.', ''), '0'), '.')) ?>
+                            <?php endif; ?>
+                        </a>
+                    <?php else: ?>
+                        <?= $e((string) $book['series_name']) ?>
+                        <?php if ($book['series_volume'] !== null): ?>
+                            &middot; Book <?= $e(rtrim(rtrim(number_format((float) $book['series_volume'], 2, '.', ''), '0'), '.')) ?>
+                        <?php endif; ?>
                     <?php endif; ?>
                 </p>
             <?php endif; ?>
@@ -108,12 +125,24 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
             <?php endif; ?>
 
             <p class="book-detail-authors">
-                <?php if ($authors !== []): ?>
+                <?php if ($authorItems !== []): ?>
+                    By
+                    <?php foreach ($authorItems as $idx => $aItem): ?>
+                        <?= $idx > 0 ? ', ' : '' ?><a href="/authors/<?= $e((string) $aItem['id']) ?>" class="author-detail-link"><strong><?= $e((string) $aItem['name']) ?></strong></a>
+                    <?php endforeach; ?>
+                <?php elseif ($authors !== []): ?>
                     By <strong><?= $e(implode(', ', $authors)) ?></strong>
                 <?php else: ?>
                     <span class="text-muted">Author not specified</span>
                 <?php endif; ?>
-                <?php if ($translators !== []): ?>
+                <?php if ($translatorItems !== []): ?>
+                    <span class="text-muted">
+                        &middot; Translated by
+                        <?php foreach ($translatorItems as $idx => $tItem): ?>
+                            <?= $idx > 0 ? ', ' : '' ?><a href="/authors/<?= $e((string) $tItem['id']) ?>" class="subtle-link"><?= $e((string) $tItem['name']) ?></a>
+                        <?php endforeach; ?>
+                    </span>
+                <?php elseif ($translators !== []): ?>
                     <span class="text-muted">&middot; Translated by <?= $e(implode(', ', $translators)) ?></span>
                 <?php endif; ?>
             </p>
@@ -205,19 +234,42 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
         </section>
 
         <!-- Genres & Tags -->
-        <?php if ($genres !== [] || $tags !== []): ?>
+        <?php if ($genreItems !== [] || $tagItems !== []): ?>
             <section class="detail-section">
                 <h2 class="subsection-title">Genres &amp; Tags</h2>
                 <div class="chip-list">
-                    <?php foreach ($genres as $g): ?>
-                        <span class="chip chip-genre"><?= $e($g) ?></span>
+                    <?php foreach ($genreItems as $gItem): ?>
+                        <a href="/library?genre=<?= $e((string) $gItem['id']) ?>" class="chip chip-genre chip-link"><?= $e((string) $gItem['name']) ?></a>
                     <?php endforeach; ?>
-                    <?php foreach ($tags as $t): ?>
-                        <span class="chip chip-tag">#<?= $e($t) ?></span>
+                    <?php foreach ($tagItems as $tItem): ?>
+                        <a href="/library?tag=<?= $e((string) $tItem['id']) ?>" class="chip chip-tag chip-link">#<?= $e((string) $tItem['name']) ?></a>
                     <?php endforeach; ?>
                 </div>
             </section>
         <?php endif; ?>
+
+        <!-- Custom Collections -->
+        <section class="detail-section">
+            <div class="subsection-header-row">
+                <h2 class="subsection-title">Collections</h2>
+                <button type="button"
+                        class="btn btn-ghost btn-sm"
+                        data-open-dialog="book-collections-dialog">
+                    <?= $bookCollections !== [] ? 'Manage Collections' : '+ Add to Collection' ?>
+                </button>
+            </div>
+            <?php if ($bookCollections !== []): ?>
+                <div class="chip-list">
+                    <?php foreach ($bookCollections as $col): ?>
+                        <a href="/collections/<?= $e((string) $col['id']) ?>" class="chip chip-collection chip-link">
+                            <?= $e((string) $col['name']) ?>
+                        </a>
+                    <?php endforeach; ?>
+                </div>
+            <?php else: ?>
+                <p class="field-hint">Not in any custom collection yet.</p>
+            <?php endif; ?>
+        </section>
 
         <!-- Attached Files Card -->
         <section class="card files-card" aria-label="Attached book files">
@@ -323,4 +375,52 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
             <button type="submit" class="btn btn-danger">Delete Permanently</button>
         </div>
     </form>
+</dialog>
+
+<!-- Manage Book Collections Dialog -->
+<dialog id="book-collections-dialog" class="confirm-dialog" aria-labelledby="book-collections-dialog-title">
+    <div class="dialog-inner">
+        <h2 id="book-collections-dialog-title" class="dialog-title">Manage Collections</h2>
+        <p class="dialog-text">Choose which custom shelves include <strong><?= $e((string) $book['title']) ?></strong>.</p>
+
+        <?php if ($allCollections !== []): ?>
+            <form method="post" action="/books/<?= $e((string) $bookId) ?>/collections">
+                <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                <div class="collection-checklist">
+                    <?php foreach ($allCollections as $col): ?>
+                        <?php $cid = (int) $col['id']; ?>
+                        <label class="checklist-row">
+                            <input type="checkbox"
+                                   name="collection_ids[]"
+                                   value="<?= $e((string) $cid) ?>"
+                                   <?= in_array($cid, $assignedCollectionIds, true) ? 'checked' : '' ?>>
+                            <span class="checklist-name"><?= $e((string) $col['name']) ?></span>
+                            <span class="checklist-count"><?= $e((string) $col['book_count']) ?></span>
+                        </label>
+                    <?php endforeach; ?>
+                </div>
+                <div class="dialog-actions mt-1">
+                    <button type="button" class="btn btn-outline" data-dialog-close>Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Collections</button>
+                </div>
+            </form>
+        <?php else: ?>
+            <p class="field-hint">You haven&rsquo;t created any collections yet. Create your first one below:</p>
+        <?php endif; ?>
+
+        <form method="post" action="/collections" class="quick-new-collection-form">
+            <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+            <input type="hidden" name="book_id" value="<?= $e((string) $bookId) ?>">
+            <label for="quick-new-collection-name" class="subsection-title">Create &amp; Add to New Collection</label>
+            <div class="quick-inline-row">
+                <input type="text"
+                       id="quick-new-collection-name"
+                       name="name"
+                       required
+                       maxlength="180"
+                       placeholder="e.g. Weekend Reads, Sci-Fi Canon">
+                <button type="submit" class="btn btn-outline btn-sm">Create</button>
+            </div>
+        </form>
+    </div>
 </dialog>

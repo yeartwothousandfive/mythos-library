@@ -8,6 +8,7 @@ use Mythos\Config\Config;
 use Mythos\Controllers\AuthController;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
+use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
@@ -18,6 +19,7 @@ use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Storage\StorageFactory;
 
@@ -44,12 +46,14 @@ try {
     $storage = StorageFactory::create($config);
     $bookRepository = new BookRepository($pdo);
     $readingRepository = new ReadingRepository($pdo);
+    $orgRepository = new OrganizationRepository($pdo);
 
     $authController = new AuthController($config, $auth, $view);
-    $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository);
-    $bookController = new BookController($config, $bookRepository, $storage, $view, $readingRepository);
+    $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository);
+    $bookController = new BookController($config, $bookRepository, $storage, $view, $readingRepository, $orgRepository);
     $uploadController = new UploadController($config, $bookRepository, $storage);
     $readerController = new ReaderController($config, $bookRepository, $readingRepository, $storage, $view);
+    $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository);
 
     $router = new Router();
 
@@ -94,6 +98,36 @@ try {
     $router->post('/api/uploads/complete', [$uploadController, 'complete'], requireAuth: true);
     $router->post('/api/uploads/abort', [$uploadController, 'abort'], requireAuth: true);
     $router->put('/api/local-storage/upload', [$uploadController, 'localUpload'], requireAuth: true);
+
+    // Organization: Collections, Series, Authors, Genres, Tags & Quick Search (Phase 4)
+    $router->get('/collections', [$orgController, 'collections'], requireAuth: true);
+    $router->post('/collections', [$orgController, 'createCollection'], requireAuth: true);
+    $router->get('/collections/{id}', [$orgController, 'showCollection'], requireAuth: true);
+    $router->post('/collections/{id}/edit', [$orgController, 'updateCollection'], requireAuth: true);
+    $router->post('/collections/{id}/delete', [$orgController, 'deleteCollection'], requireAuth: true);
+    $router->post('/collections/{id}/books', [$orgController, 'addBookToCollection'], requireAuth: true);
+    $router->post('/collections/{id}/books/{bookId}/remove', [$orgController, 'removeBookFromCollection'], requireAuth: true);
+    $router->post('/books/{id}/collections', [$orgController, 'updateBookCollections'], requireAuth: true);
+
+    $router->get('/series', [$orgController, 'series'], requireAuth: true);
+    $router->get('/series/{id}', [$orgController, 'showSeries'], requireAuth: true);
+    $router->post('/series/{id}/edit', [$orgController, 'updateSeries'], requireAuth: true);
+    $router->post('/series/{id}/delete', [$orgController, 'deleteSeries'], requireAuth: true);
+
+    $router->get('/authors', [$orgController, 'authors'], requireAuth: true);
+    $router->get('/authors/{id}', [$orgController, 'showAuthor'], requireAuth: true);
+    $router->post('/authors/{id}/edit', [$orgController, 'updateAuthor'], requireAuth: true);
+    $router->post('/authors/{id}/delete', [$orgController, 'deleteAuthor'], requireAuth: true);
+
+    $router->get('/genres', [$orgController, 'genres'], requireAuth: true);
+    $router->post('/genres/{id}/edit', [$orgController, 'updateGenre'], requireAuth: true);
+    $router->post('/genres/{id}/delete', [$orgController, 'deleteGenre'], requireAuth: true);
+
+    $router->get('/tags', [$orgController, 'tags'], requireAuth: true);
+    $router->post('/tags/{id}/edit', [$orgController, 'updateTag'], requireAuth: true);
+    $router->post('/tags/{id}/delete', [$orgController, 'deleteTag'], requireAuth: true);
+
+    $router->get('/api/search', [$orgController, 'quickSearch'], requireAuth: true);
 
     $response = $router->dispatch($request, $auth, $view);
     $response->send();

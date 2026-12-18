@@ -362,7 +362,7 @@ body {
         font-size: 1.5rem;
     }
 
-    .library-toolbar .btn-primary {
+    .library-toolbar a[href="/manage"].btn-primary {
         display: none; /* "Add" lives in the tab bar on phones */
     }
 

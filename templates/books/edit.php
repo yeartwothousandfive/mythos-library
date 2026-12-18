@@ -3,10 +3,16 @@
 use Mythos\Services\FileValidator;
 
 /** @var array<string, mixed> $book */
+/** @var list<string> $authorNames */
 /** @var list<string> $seriesNames */
 /** @var list<string> $genreNames */
 /** @var list<string> $tagNames */
+/** @var list<array<string, mixed>> $allCollections */
 /** @var bool $storageConfigured */
+
+$authorNames = $authorNames ?? [];
+$allCollections = $allCollections ?? [];
+$assignedCollectionIds = array_map(static fn (array $c): int => (int) $c['id'], $book['collections'] ?? []);
 
 $bookId = (int) $book['id'];
 $authorsStr = implode(', ', $book['authors'] ?? []);
@@ -61,14 +67,19 @@ $volStr = $book['series_volume'] !== null
         <div class="form-grid-2">
             <div class="form-field">
                 <label for="field-authors">Author(s)</label>
-                <input type="text" id="field-authors" name="authors" maxlength="500"
+                <input type="text" id="field-authors" name="authors" list="edit-author-list" maxlength="500"
                        placeholder="Comma-separated"
                        value="<?= $e($authorsStr) ?>">
+                <datalist id="edit-author-list">
+                    <?php foreach ($authorNames as $aName): ?>
+                        <option value="<?= $e($aName) ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
             </div>
 
             <div class="form-field">
                 <label for="field-translators">Translator(s)</label>
-                <input type="text" id="field-translators" name="translators" maxlength="500"
+                <input type="text" id="field-translators" name="translators" list="edit-author-list" maxlength="500"
                        placeholder="Comma-separated"
                        value="<?= $e($translatorsStr) ?>">
             </div>
@@ -179,6 +190,25 @@ $volStr = $book['series_volume'] !== null
                 </datalist>
             </div>
         </div>
+
+        <?php if ($allCollections !== []): ?>
+            <div class="form-field">
+                <label>Collections</label>
+                <input type="hidden" name="collections_submitted" value="1">
+                <div class="edit-collections-grid">
+                    <?php foreach ($allCollections as $col): ?>
+                        <?php $cid = (int) $col['id']; ?>
+                        <label class="checkbox-pill">
+                            <input type="checkbox"
+                                   name="collection_ids[]"
+                                   value="<?= $e((string) $cid) ?>"
+                                   <?= in_array($cid, $assignedCollectionIds, true) ? 'checked' : '' ?>>
+                            <span><?= $e((string) $col['name']) ?></span>
+                        </label>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        <?php endif; ?>
 
         <div class="form-field">
             <label for="field-description">Description / Synopsis</label>

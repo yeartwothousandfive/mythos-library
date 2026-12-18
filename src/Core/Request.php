@@ -118,6 +118,26 @@ final class Request
         return is_string($val) ? $val : $default;
     }
 
+    /**
+     * Returns an array of scalar string values from a multi-value POST field (e.g. checkboxes).
+     *
+     * @return list<string>
+     */
+    public function postArray(string $key): array
+    {
+        $val = $this->post[$key] ?? null;
+        if (!is_array($val)) {
+            return [];
+        }
+        $out = [];
+        foreach ($val as $item) {
+            if (is_string($item) || is_int($item)) {
+                $out[] = (string) $item;
+            }
+        }
+        return $out;
+    }
+
     public function header(string $name, ?string $default = null): ?string
     {
         return $this->headers[strtolower($name)] ?? $default;

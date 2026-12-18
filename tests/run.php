@@ -8,6 +8,7 @@ require_once __DIR__ . '/../src/autoload.php';
 use Mythos\Config\Config;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
+use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
@@ -18,6 +19,7 @@ use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Services\BookExtractor;
 use Mythos\Services\FileValidator;
@@ -142,7 +144,7 @@ function removeDirRecursive(string $dir): void
     @rmdir($dir);
 }
 
-echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2 + Phase 3) ===\n\n";
+echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2 + Phase 3 + Phase 4) ===\n\n";
 
 // 1. Test open-redirect protection on next path
 echo "1. Auth::sanitizeNextPath()\n";
@@ -288,6 +290,8 @@ try {
         $pdo->exec('CREATE TABLE book_genres (book_id INTEGER NOT NULL, genre_id INTEGER NOT NULL, PRIMARY KEY (book_id, genre_id))');
         $pdo->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)');
         $pdo->exec('CREATE TABLE book_tags (book_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (book_id, tag_id))');
+        $pdo->exec('CREATE TABLE collections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE collection_books (collection_id INTEGER NOT NULL, book_id INTEGER NOT NULL, added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (collection_id, book_id))');
         $pdo->exec('CREATE TABLE reading_progress (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NOT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, progress_percent REAL NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (book_id, format))');
 
         // RateLimiter tests
@@ -316,13 +320,16 @@ try {
         $storage = new LocalStorage($tmpDir . '/storage', $config->appKey());
         $repo = new BookRepository($pdo);
         $readingRepo = new ReadingRepository($pdo);
-        $libCtrl = new LibraryController($config, $repo, $view, $readingRepo);
-        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo);
+        $orgRepo = new OrganizationRepository($pdo);
+        $libCtrl = new LibraryController($config, $repo, $view, $readingRepo, $orgRepo);
+        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo, $orgRepo);
         $uploadCtrl = new UploadController($config, $repo, $storage);
         $readerCtrl = new ReaderController($config, $repo, $readingRepo, $storage, $view);
+        $orgCtrl = new OrganizationController($config, $repo, $orgRepo, $view, $readingRepo);
 
         $router = new Router();
         $router->get('/library', [$libCtrl, 'index'], requireAuth: true);
+        $router->post('/library/preferences', [$libCtrl, 'updatePreferences'], requireAuth: true);
         $router->get('/reading', [$readerCtrl, 'resume'], requireAuth: true);
         $router->get('/manage', [$bookCtrl, 'manage'], requireAuth: true);
         $router->get('/books/{id}', [$bookCtrl, 'show'], requireAuth: true);
@@ -342,12 +349,38 @@ try {
         $router->post('/api/uploads/init', [$uploadCtrl, 'init'], requireAuth: true);
         $router->post('/api/uploads/complete', [$uploadCtrl, 'complete'], requireAuth: true);
         $router->put('/api/local-storage/upload', [$uploadCtrl, 'localUpload'], requireAuth: true);
+        // Phase 4 routes
+        $router->get('/collections', [$orgCtrl, 'collections'], requireAuth: true);
+        $router->post('/collections', [$orgCtrl, 'createCollection'], requireAuth: true);
+        $router->get('/collections/{id}', [$orgCtrl, 'showCollection'], requireAuth: true);
+        $router->post('/collections/{id}/edit', [$orgCtrl, 'updateCollection'], requireAuth: true);
+        $router->post('/collections/{id}/delete', [$orgCtrl, 'deleteCollection'], requireAuth: true);
+        $router->post('/collections/{id}/books', [$orgCtrl, 'addBookToCollection'], requireAuth: true);
+        $router->post('/collections/{id}/books/{bookId}/remove', [$orgCtrl, 'removeBookFromCollection'], requireAuth: true);
+        $router->post('/books/{id}/collections', [$orgCtrl, 'updateBookCollections'], requireAuth: true);
+        $router->get('/series', [$orgCtrl, 'series'], requireAuth: true);
+        $router->get('/series/{id}', [$orgCtrl, 'showSeries'], requireAuth: true);
+        $router->post('/series/{id}/edit', [$orgCtrl, 'updateSeries'], requireAuth: true);
+        $router->post('/series/{id}/delete', [$orgCtrl, 'deleteSeries'], requireAuth: true);
+        $router->get('/authors', [$orgCtrl, 'authors'], requireAuth: true);
+        $router->get('/authors/{id}', [$orgCtrl, 'showAuthor'], requireAuth: true);
+        $router->post('/authors/{id}/edit', [$orgCtrl, 'updateAuthor'], requireAuth: true);
+        $router->post('/authors/{id}/delete', [$orgCtrl, 'deleteAuthor'], requireAuth: true);
+        $router->get('/genres', [$orgCtrl, 'genres'], requireAuth: true);
+        $router->post('/genres/{id}/edit', [$orgCtrl, 'updateGenre'], requireAuth: true);
+        $router->post('/genres/{id}/delete', [$orgCtrl, 'deleteGenre'], requireAuth: true);
+        $router->get('/tags', [$orgCtrl, 'tags'], requireAuth: true);
+        $router->post('/tags/{id}/edit', [$orgCtrl, 'updateTag'], requireAuth: true);
+        $router->post('/tags/{id}/delete', [$orgCtrl, 'deleteTag'], requireAuth: true);
+        $router->get('/api/search', [$orgCtrl, 'quickSearch'], requireAuth: true);
 
-        // Verify unauthenticated blocking on Phase 1 & Phase 2 routes
+        // Verify unauthenticated blocking on Phase 1, Phase 2 & Phase 4 routes
         assertTrue($router->dispatch(new Request('GET', '/library'), $auth, $view)->status() === 302, 'Unauthenticated GET /library redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'Unauthenticated GET /manage redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/books/1/cover'), $auth, $view)->status() === 302, 'Unauthenticated GET /books/1/cover is blocked');
         assertTrue($router->dispatch(new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated POST /api/uploads/init returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/collections'), $auth, $view)->status() === 302, 'Unauthenticated GET /collections redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/api/search', ['q' => 'test'], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated GET /api/search returns 401 JSON');
 
         // Unlock with valid 6-digit PIN
         $loginResult = $auth->attemptLogin('482913', '203.0.113.5');
@@ -588,11 +621,233 @@ try {
         assertTrue($repo->findBookById($bookId) === null, 'Deleted book is removed from database');
         assertTrue($storage->headObject($storedFileKey) === null && $storage->headObject($secondFileKey) === null, 'Safe delete removes ALL attached book files from storage');
 
+        // =====================================================================
+        // Phase 4: Authors, Series, Genres, Tags, Collections, Sorting, Filtering & Search
+        // =====================================================================
+        echo "\n9. Phase 4 Organization, Collections, Multi-Facet Filtering, Sorting & Search\n";
+
+        $b1 = $repo->createBookWithFile([
+            'title' => 'The Tombs of Atuan',
+            'series_name' => 'Earthsea Cycle',
+            'series_volume' => 2.0,
+            'description' => 'Tenar serves the Nameless Ones in the labyrinth.',
+            'publisher' => 'Atheneum',
+            'language' => 'en',
+            'isbn' => '9780547773759',
+            'personal_rating' => 5,
+            'reading_status' => 'finished',
+            'is_favorite' => true,
+            'authors' => ['Ursula K. Le Guin'],
+            'genres' => ['Fantasy', 'Classic'],
+            'tags' => ['archipelago', 'reread'],
+        ], [
+            'format' => 'epub',
+            'storage_key' => 'books/test/atuan.epub',
+            'original_filename' => 'atuan.epub',
+            'mime_type' => 'application/epub+zip',
+            'file_size_bytes' => 1024,
+            'sha256_checksum' => hash('sha256', 'atuan'),
+        ]);
+
+        $b2 = $repo->createBookWithFile([
+            'title' => 'A Wizard of Earthsea',
+            'series_name' => 'Earthsea Cycle',
+            'series_volume' => 1.0,
+            'description' => 'Young Ged awakens a shadow on Roke Island.',
+            'publisher' => 'Parnassus Press',
+            'language' => 'en',
+            'isbn' => '9780547773742',
+            'personal_rating' => 4,
+            'reading_status' => 'reading',
+            'is_favorite' => false,
+            'authors' => ['Ursula K. Le Guin'],
+            'genres' => ['Fantasy'],
+            'tags' => ['archipelago'],
+        ], [
+            'format' => 'pdf',
+            'storage_key' => 'books/test/wizard.pdf',
+            'original_filename' => 'wizard.pdf',
+            'mime_type' => 'application/pdf',
+            'file_size_bytes' => 2048,
+            'sha256_checksum' => hash('sha256', 'wizard'),
+        ]);
+
+        $b3 = $repo->createBookWithFile([
+            'title' => 'Nausicaa Vol. 1',
+            'series_name' => 'Nausicaa of the Valley of the Wind',
+            'series_volume' => 1.0,
+            'description' => 'A princess navigates the toxic jungle.',
+            'publisher' => 'VIZ Media',
+            'language' => 'ja',
+            'personal_rating' => null,
+            'reading_status' => 'not_started',
+            'is_favorite' => true,
+            'authors' => ['Hayao Miyazaki'],
+            'translators' => ['Matt Thorn'],
+            'genres' => ['Sci-Fi', 'Adventure'],
+            'tags' => ['manga', 'post-apocalyptic'],
+        ], [
+            'format' => 'cbz',
+            'storage_key' => 'books/test/nausicaa.cbz',
+            'original_filename' => 'nausicaa.cbz',
+            'mime_type' => 'application/vnd.comicbook+zip',
+            'file_size_bytes' => 4096,
+            'sha256_checksum' => hash('sha256', 'nausicaa'),
+        ]);
+
+        // Custom collections CRUD & membership
+        $colCreateBadCsrf = $router->dispatch(new Request('POST', '/collections', [], ['_csrf' => 'bad', 'name' => 'Blocked'], ['accept' => 'application/json']), $auth, $view);
+        assertTrue($colCreateBadCsrf->status() === 403, 'Create collection rejects invalid CSRF token');
+
+        $colCreateRes = $router->dispatch(new Request('POST', '/collections', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'name' => 'All-Time Classics',
+            'description' => 'Essential personal canon.',
+        ])), $auth, $view);
+        $colData = json_decode($colCreateRes->body(), true);
+        assertTrue($colCreateRes->status() === 201 && !empty($colData['collection']['id']), 'Creates custom collection via JSON API');
+        $colId = (int) $colData['collection']['id'];
+
+        $colDupRes = $router->dispatch(new Request('POST', '/collections', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'name' => 'all-time classics',
+        ])), $auth, $view);
+        assertTrue($colDupRes->status() === 422, 'Rejects case-insensitive duplicate collection name');
+
+        // Add book to collection & sync collections on book detail
+        $addColRes = $router->dispatch(new Request('POST', "/collections/{$colId}/books", [], ['_csrf' => $csrf, 'book_id' => (string) $b1]), $auth, $view);
+        assertTrue($addColRes->status() === 302, 'Adds book to collection via form POST');
+        $syncColRes = $router->dispatch(new Request('POST', "/books/{$b3}/collections", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'collection_ids' => [$colId],
+        ])), $auth, $view);
+        assertTrue($syncColRes->status() === 200 && count(json_decode($syncColRes->body(), true)['collections'] ?? []) === 1, 'Syncs collections for a book via JSON API');
+
+        // Verify collection hub & detail pages render books
+        $colsPage = $router->dispatch(new Request('GET', '/collections'), $auth, $view);
+        assertTrue($colsPage->status() === 200 && str_contains($colsPage->body(), 'All-Time Classics'), 'GET /collections renders custom collection card');
+        $colShow = $router->dispatch(new Request('GET', "/collections/{$colId}"), $auth, $view);
+        assertTrue($colShow->status() === 200 && str_contains($colShow->body(), 'The Tombs of Atuan') && str_contains($colShow->body(), 'Nausicaa Vol. 1'), 'GET /collections/{id} renders assigned books');
+
+        // Multi-word search across title, author, series, genre, tag, collection, ISBN
+        $searchMulti = $repo->queryBooks(['q' => 'Ursula labyrinth']);
+        assertTrue(count($searchMulti) === 1 && $searchMulti[0]['id'] === $b1, 'Multi-word search combines author + description');
+        $searchCol = $repo->queryBooks(['q' => 'All-Time Classics']);
+        assertTrue(count($searchCol) === 2, 'Search matches custom collection name');
+        $searchWildcard = $repo->queryBooks(['q' => '100%']);
+        assertTrue(count($searchWildcard) === 0, 'Escapes LIKE wildcard % cleanly');
+
+        // Quick search API (/api/search)
+        $quickRes = $router->dispatch(new Request('GET', '/api/search', ['q' => 'Earthsea'], [], ['accept' => 'application/json']), $auth, $view);
+        $quickJson = json_decode($quickRes->body(), true);
+        assertTrue($quickRes->status() === 200 && count($quickJson['results']['books'] ?? []) >= 1 && count($quickJson['results']['series'] ?? []) >= 1, 'GET /api/search returns categorized books and series');
+
+        // Multi-facet filtering
+        $favSciFi = $repo->queryBooks(['favorite' => true, 'format' => 'cbz', 'language' => 'ja']);
+        assertTrue(count($favSciFi) === 1 && $favSciFi[0]['id'] === $b3, 'Combines favorite + format + language filters');
+        $highRated = $repo->queryBooks(['rating' => '5']);
+        assertTrue(count($highRated) === 1 && $highRated[0]['id'] === $b1, 'Filters by minimum 5-star rating');
+        $unrated = $repo->queryBooks(['rating' => 'unrated']);
+        assertTrue(count($unrated) === 1 && $unrated[0]['id'] === $b3, 'Filters for unrated books');
+        $byCollection = $repo->queryBooks(['collection' => $colId]);
+        assertTrue(count($byCollection) === 2, 'Filters bookshelf by collection ID');
+
+        // Bookshelf HTML renders active filter chips and distinct empty filter state
+        $filteredHtml = $router->dispatch(new Request('GET', '/library', ['collection' => (string) $colId, 'favorite' => '1']), $auth, $view);
+        assertTrue($filteredHtml->status() === 200 && str_contains($filteredHtml->body(), 'Collection: All-Time Classics') && str_contains($filteredHtml->body(), 'Clear all'), 'GET /library renders active filter chips');
+        $emptyMatchHtml = $router->dispatch(new Request('GET', '/library', ['q' => 'zzznomatch999']), $auth, $view);
+        assertTrue($emptyMatchHtml->status() === 200 && str_contains($emptyMatchHtml->body(), 'No books match your filters'), 'GET /library renders distinct empty filter state');
+
+        // Sorting: series_order, title_asc, rating_desc, author_asc with custom sort_name
+        $bySeries = $repo->queryBooks([], 'series_order');
+        assertTrue($bySeries[0]['id'] === $b2 && $bySeries[1]['id'] === $b1 && $bySeries[2]['id'] === $b3, 'Sort series_order orders Earthsea #1 before #2 then Nausicaa');
+        $byRating = $repo->queryBooks([], 'rating_desc');
+        assertTrue($byRating[0]['id'] === $b1 && $byRating[1]['id'] === $b2 && $byRating[2]['id'] === $b3, 'Sort rating_desc puts highest rated first and unrated last');
+
+        // Author sort_name management + Author detail page
+        $authorsList = $orgRepo->listAuthors();
+        $ursula = null;
+        $hayao = null;
+        foreach ($authorsList as $aRow) {
+            if ($aRow['name'] === 'Ursula K. Le Guin') {
+                $ursula = $aRow;
+            }
+            if ($aRow['name'] === 'Hayao Miyazaki') {
+                $hayao = $aRow;
+            }
+        }
+        assertTrue($ursula !== null && $hayao !== null, 'Lists authors with counts');
+        // Set sort names: "Le Guin, Ursula K." comes before "Miyazaki, Hayao"
+        $router->dispatch(new Request('POST', "/authors/{$ursula['id']}/edit", [], ['_csrf' => $csrf, 'name' => 'Ursula K. Le Guin', 'sort_name' => 'Le Guin, Ursula K.']), $auth, $view);
+        $router->dispatch(new Request('POST', "/authors/{$hayao['id']}/edit", [], ['_csrf' => $csrf, 'name' => 'Hayao Miyazaki', 'sort_name' => 'Miyazaki, Hayao']), $auth, $view);
+        $byAuthor = $repo->queryBooks([], 'author_asc');
+        assertTrue($byAuthor[0]['authors'][0] === 'Ursula K. Le Guin' && $byAuthor[2]['authors'][0] === 'Hayao Miyazaki', 'Sort author_asc respects custom author sort_name');
+
+        $authorShowRes = $router->dispatch(new Request('GET', "/authors/{$ursula['id']}"), $auth, $view);
+        assertTrue($authorShowRes->status() === 200 && str_contains($authorShowRes->body(), 'The Tombs of Atuan') && str_contains($authorShowRes->body(), 'A Wizard of Earthsea'), 'GET /authors/{id} renders all works by author');
+
+        // Series browse, detail, edit
+        $seriesList = $orgRepo->listSeries();
+        $earthseaSeries = null;
+        foreach ($seriesList as $sRow) {
+            if ($sRow['name'] === 'Earthsea Cycle') {
+                $earthseaSeries = $sRow;
+            }
+        }
+        assertTrue($earthseaSeries !== null && $earthseaSeries['book_count'] === 2 && $earthseaSeries['finished_count'] === 1, 'Lists series with volume count and completion stats');
+        $seriesEditRes = $router->dispatch(new Request('POST', "/series/{$earthseaSeries['id']}/edit", [], ['_csrf' => $csrf, 'name' => 'Earthsea Cycle', 'description' => 'Classic archipelago fantasy.']), $auth, $view);
+        assertTrue($seriesEditRes->status() === 302, 'Updates series description');
+        $seriesShowRes = $router->dispatch(new Request('GET', "/series/{$earthseaSeries['id']}"), $auth, $view);
+        assertTrue($seriesShowRes->status() === 200 && str_contains($seriesShowRes->body(), 'Classic archipelago fantasy.') && str_contains($seriesShowRes->body(), 'Book 1') && str_contains($seriesShowRes->body(), 'Book 2'), 'GET /series/{id} renders description and ordered volumes');
+
+        // Book Detail clickable cross-links
+        $b1Detail = $router->dispatch(new Request('GET', "/books/{$b1}"), $auth, $view);
+        assertTrue(
+            str_contains($b1Detail->body(), "/series/{$earthseaSeries['id']}")
+            && str_contains($b1Detail->body(), "/authors/{$ursula['id']}")
+            && str_contains($b1Detail->body(), "/collections/{$colId}")
+            && str_contains($b1Detail->body(), '/library?genre=')
+            && str_contains($b1Detail->body(), '/library?tag='),
+            'Book detail page renders clickable links to series, author, collection, genre, and tag'
+        );
+
+        // Genres & Tags browse, rename, delete (books stay intact)
+        $genresList = $orgRepo->listGenres();
+        $fantasyGenre = null;
+        foreach ($genresList as $gRow) {
+            if ($gRow['name'] === 'Fantasy') {
+                $fantasyGenre = $gRow;
+            }
+        }
+        assertTrue($fantasyGenre !== null && $fantasyGenre['book_count'] === 2, 'Lists genres with book counts');
+        $router->dispatch(new Request('POST', "/genres/{$fantasyGenre['id']}/edit", [], ['_csrf' => $csrf, 'name' => 'High Fantasy']), $auth, $view);
+        assertTrue($orgRepo->findGenreById((int) $fantasyGenre['id'])['name'] === 'High Fantasy', 'Renames genre cleanly');
+        $genresHtml = $router->dispatch(new Request('GET', '/genres'), $auth, $view);
+        assertTrue($genresHtml->status() === 200 && str_contains($genresHtml->body(), 'High Fantasy'), 'GET /genres renders renamed genre');
+
+        $tagsList = $orgRepo->listTags();
+        $rereadTag = null;
+        foreach ($tagsList as $tRow) {
+            if ($tRow['name'] === 'reread') {
+                $rereadTag = $tRow;
+            }
+        }
+        assertTrue($rereadTag !== null, 'Lists tags with counts');
+        $router->dispatch(new Request('POST', "/tags/{$rereadTag['id']}/edit", [], ['_csrf' => $csrf, 'name' => 'comfort-reread']), $auth, $view);
+        assertTrue($orgRepo->findTagById((int) $rereadTag['id'])['name'] === 'comfort-reread', 'Renames tag cleanly');
+        $router->dispatch(new Request('POST', "/tags/{$rereadTag['id']}/delete", [], ['_csrf' => $csrf]), $auth, $view);
+        assertTrue($orgRepo->findTagById((int) $rereadTag['id']) === null && $repo->findBookById($b1) !== null, 'Deleting tag removes tag while keeping books intact');
+
+        // Remove book from collection & delete collection (books stay intact)
+        $router->dispatch(new Request('POST', "/collections/{$colId}/books/{$b1}/remove", [], ['_csrf' => $csrf]), $auth, $view);
+        assertTrue(count($repo->queryBooks(['collection' => $colId])) === 1, 'Removes single book from collection');
+        $router->dispatch(new Request('POST', "/collections/{$colId}/delete", [], ['_csrf' => $csrf]), $auth, $view);
+        assertTrue($orgRepo->findCollectionById($colId) === null && $repo->findBookById($b3) !== null, 'Deleting collection removes collection while preserving books');
+
         // Lock destroys session and blocks again
         $auth->lock();
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'After lock(), GET /manage is immediately blocked again');
         assertTrue($router->dispatch(new Request('GET', "/books/{$bookId}/read"), $auth, $view)->status() === 302, 'After lock(), GET /books/{id}/read is immediately blocked');
         assertTrue($router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), POST /api/books/{id}/progress returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/collections'), $auth, $view)->status() === 302, 'After lock(), GET /collections is immediately blocked');
+        assertTrue($router->dispatch(new Request('GET', '/api/search', ['q' => 'Earthsea'], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), GET /api/search returns 401 JSON');
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }

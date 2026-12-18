@@ -11,6 +11,7 @@ use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\StorageInterface;
@@ -23,15 +24,18 @@ final class BookController
     private StorageInterface $storage;
     private View $view;
     private ?ReadingRepository $reading;
+    private ?OrganizationRepository $org;
 
     public function __construct(
         Config $config,
         BookRepository $books,
         StorageInterface $storage,
         View $view,
-        ?ReadingRepository $reading = null
+        ?ReadingRepository $reading = null,
+        ?OrganizationRepository $org = null
     ) {
         $this->reading = $reading;
+        $this->org = $org;
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
@@ -92,16 +96,26 @@ final class BookController
             }
         }
 
+        $allCollections = [];
+        if ($this->org !== null) {
+            try {
+                $allCollections = $this->org->listCollections();
+            } catch (Throwable $e) {
+                error_log('[Mythos Book Detail] collections lookup failed: ' . $e->getMessage());
+            }
+        }
+
         $html = $this->view->render('books/show', [
             'pageTitle' => $book['title'] . ' — Mythos Library',
             'activeNav' => 'library',
             'backHref' => '/library',
             'appBarTitle' => 'Book Details',
             'readingProgress' => $readingProgress,
+            'allCollections' => $allCollections,
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),
-            'extraScripts' => ['/assets/js/uploader.js', '/assets/js/book-detail.js'],
+            'extraScripts' => ['/assets/js/uploader.js', '/assets/js/book-detail.js', '/assets/js/organization.js'],
             'book' => $book,
             'maxUploadMb' => $this->config->maxUploadMb(),
             'maxUploadBytes' => $this->config->maxUploadBytes(),
@@ -124,6 +138,15 @@ final class BookController
             return $this->notFound();
         }
 
+        $allCollections = [];
+        if ($this->org !== null) {
+            try {
+                $allCollections = $this->org->listCollections();
+            } catch (Throwable) {
+                $allCollections = [];
+            }
+        }
+
         $html = $this->view->render('books/edit', [
             'pageTitle' => 'Edit: ' . $book['title'] . ' — Mythos Library',
             'activeNav' => 'library',
@@ -134,9 +157,11 @@ final class BookController
             'flashes' => Flash::consume(),
             'extraScripts' => ['/assets/js/book-detail.js'],
             'book' => $book,
+            'authorNames' => $this->books->listAuthorNames(),
             'seriesNames' => $this->books->listSeriesNames(),
             'genreNames' => $this->books->listGenreNames(),
             'tagNames' => $this->books->listTagNames(),
+            'allCollections' => $allCollections,
             'storageConfigured' => $this->storage->isConfigured(),
         ], 'layouts/base');
 
@@ -254,6 +279,13 @@ final class BookController
 
         try {
             $this->books->updateBook($id, $bookData);
+            if ($this->org !== null && $request->post('collections_submitted') === '1') {
+                $collectionIds = array_values(array_filter(
+                    array_map(static fn (string $v): int => (int) $v, $request->postArray('collection_ids')),
+                    static fn (int $cid): bool => $cid > 0
+                ));
+                $this->org->syncBookCollections($id, $collectionIds);
+            }
         } catch (Throwable $e) {
             if ($uploadedNewCover && $newCoverKey !== null) {
                 $this->safeDelete($newCoverKey);

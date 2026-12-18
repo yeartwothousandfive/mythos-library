@@ -10,11 +10,31 @@ use Throwable;
 
 final class BookRepository
 {
+    /** @var array<string, string> */
+    public const SORT_OPTIONS = [
+        'date_added_desc' => 'Newest Added',
+        'date_added_asc' => 'Oldest Added',
+        'title_asc' => 'Title (A–Z)',
+        'title_desc' => 'Title (Z–A)',
+        'author_asc' => 'Author (A–Z)',
+        'series_order' => 'Series & Volume',
+        'recently_opened' => 'Recently Opened',
+        'rating_desc' => 'Highest Rated',
+    ];
+
     private PDO $pdo;
 
     public function __construct(PDO $pdo)
     {
         $this->pdo = $pdo;
+    }
+
+    public static function normalizeSort(?string $sort): string
+    {
+        if ($sort !== null && isset(self::SORT_OPTIONS[$sort])) {
+            return $sort;
+        }
+        return 'date_added_desc';
     }
 
     /**
@@ -24,22 +44,163 @@ final class BookRepository
      */
     public function listBooks(string $sort = 'date_added_desc'): array
     {
+        return $this->queryBooks([], $sort);
+    }
+
+    /**
+     * Queries books with optional search, multi-facet filters, and sorting.
+     * Uses positional SQL parameters for strict PDO native-prepare compatibility (MySQL/TiDB & SQLite).
+     *
+     * Supported filters:
+     *  - q: string (multi-word search across title, subtitle, description, publisher, ISBN, series, authors, genres, tags, collections)
+     *  - status: string (reading_status enum)
+     *  - format: string (book_files.format enum)
+     *  - favorite: bool
+     *  - rating: int (1..5 minimum rating) or 'unrated'
+     *  - author: int (author_id, matches author or translator)
+     *  - series: int (series_id)
+     *  - genre: int (genre_id)
+     *  - tag: int (tag_id)
+     *  - collection: int (collection_id)
+     *  - language: string (exact case-insensitive match)
+     *
+     * @param array<string, mixed> $filters
+     * @return list<array<string, mixed>>
+     */
+    public function queryBooks(array $filters = [], string $sort = 'date_added_desc'): array
+    {
+        $sort = self::normalizeSort($sort);
+        $where = [];
+        $params = [];
+
+        // Multi-word search across all catalog fields
+        if (!empty($filters['q']) && is_string($filters['q'])) {
+            $rawQuery = trim($filters['q']);
+            if ($rawQuery !== '') {
+                $tokens = preg_split('/\s+/u', $rawQuery, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+                $tokens = array_slice($tokens, 0, 6);
+                foreach ($tokens as $token) {
+                    $like = '%' . self::escapeLike(mb_strtolower($token, 'UTF-8')) . '%';
+                    $where[] = "(
+                        LOWER(COALESCE(b.title, '')) LIKE ? ESCAPE '!'
+                        OR LOWER(COALESCE(b.subtitle, '')) LIKE ? ESCAPE '!'
+                        OR LOWER(COALESCE(b.description, '')) LIKE ? ESCAPE '!'
+                        OR LOWER(COALESCE(b.publisher, '')) LIKE ? ESCAPE '!'
+                        OR LOWER(COALESCE(b.isbn, '')) LIKE ? ESCAPE '!'
+                        OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '!'
+                        OR EXISTS (
+                            SELECT 1 FROM `book_authors` ba_q
+                            INNER JOIN `authors` a_q ON a_q.id = ba_q.author_id
+                            WHERE ba_q.book_id = b.id AND LOWER(a_q.name) LIKE ? ESCAPE '!'
+                        )
+                        OR EXISTS (
+                            SELECT 1 FROM `book_genres` bg_q
+                            INNER JOIN `genres` g_q ON g_q.id = bg_q.genre_id
+                            WHERE bg_q.book_id = b.id AND LOWER(g_q.name) LIKE ? ESCAPE '!'
+                        )
+                        OR EXISTS (
+                            SELECT 1 FROM `book_tags` bt_q
+                            INNER JOIN `tags` t_q ON t_q.id = bt_q.tag_id
+                            WHERE bt_q.book_id = b.id AND LOWER(t_q.name) LIKE ? ESCAPE '!'
+                        )
+                        OR EXISTS (
+                            SELECT 1 FROM `collection_books` cb_q
+                            INNER JOIN `collections` c_q ON c_q.id = cb_q.collection_id
+                            WHERE cb_q.book_id = b.id AND LOWER(c_q.name) LIKE ? ESCAPE '!'
+                        )
+                    )";
+                    for ($i = 0; $i < 10; $i++) {
+                        $params[] = $like;
+                    }
+                }
+            }
+        }
+
+        if (!empty($filters['status']) && is_string($filters['status']) && in_array($filters['status'], FileValidator::READING_STATUSES, true)) {
+            $where[] = 'b.reading_status = ?';
+            $params[] = $filters['status'];
+        }
+
+        if (!empty($filters['format']) && is_string($filters['format']) && isset(FileValidator::FORMAT_MIME_MAP[$filters['format']])) {
+            $where[] = 'EXISTS (SELECT 1 FROM `book_files` bf_f WHERE bf_f.book_id = b.id AND bf_f.format = ?)';
+            $params[] = $filters['format'];
+        }
+
+        if (!empty($filters['favorite'])) {
+            $where[] = 'b.is_favorite = 1';
+        }
+
+        if (isset($filters['rating']) && $filters['rating'] !== '' && $filters['rating'] !== null) {
+            if ($filters['rating'] === 'unrated') {
+                $where[] = 'b.personal_rating IS NULL';
+            } elseif (is_numeric($filters['rating'])) {
+                $minRating = max(1, min(5, (int) $filters['rating']));
+                $where[] = 'b.personal_rating >= ?';
+                $params[] = $minRating;
+            }
+        }
+
+        if (!empty($filters['author']) && is_numeric($filters['author'])) {
+            $where[] = 'EXISTS (SELECT 1 FROM `book_authors` ba_f WHERE ba_f.book_id = b.id AND ba_f.author_id = ?)';
+            $params[] = (int) $filters['author'];
+        }
+
+        if (!empty($filters['series']) && is_numeric($filters['series'])) {
+            $where[] = 'b.series_id = ?';
+            $params[] = (int) $filters['series'];
+        }
+
+        if (!empty($filters['genre']) && is_numeric($filters['genre'])) {
+            $where[] = 'EXISTS (SELECT 1 FROM `book_genres` bg_f WHERE bg_f.book_id = b.id AND bg_f.genre_id = ?)';
+            $params[] = (int) $filters['genre'];
+        }
+
+        if (!empty($filters['tag']) && is_numeric($filters['tag'])) {
+            $where[] = 'EXISTS (SELECT 1 FROM `book_tags` bt_f WHERE bt_f.book_id = b.id AND bt_f.tag_id = ?)';
+            $params[] = (int) $filters['tag'];
+        }
+
+        if (!empty($filters['collection']) && is_numeric($filters['collection'])) {
+            $where[] = 'EXISTS (SELECT 1 FROM `collection_books` cb_f WHERE cb_f.book_id = b.id AND cb_f.collection_id = ?)';
+            $params[] = (int) $filters['collection'];
+        }
+
+        if (!empty($filters['language']) && is_string($filters['language'])) {
+            $lang = trim($filters['language']);
+            if ($lang !== '') {
+                $where[] = 'LOWER(COALESCE(b.language, \'\')) = ?';
+                $params[] = mb_strtolower($lang, 'UTF-8');
+            }
+        }
+
         $orderBy = match ($sort) {
-            'title_asc' => 'b.title ASC, b.id DESC',
-            'title_desc' => 'b.title DESC, b.id DESC',
+            'title_asc' => 'LOWER(b.title) ASC, b.id DESC',
+            'title_desc' => 'LOWER(b.title) DESC, b.id DESC',
             'date_added_asc' => 'b.created_at ASC, b.id ASC',
-            'recently_opened' => 'b.last_opened_at DESC, b.created_at DESC',
-            'rating_desc' => 'b.personal_rating DESC, b.created_at DESC',
+            'author_asc' => "CASE WHEN (SELECT 1 FROM `book_authors` ba_s WHERE ba_s.book_id = b.id AND ba_s.role = 'author' LIMIT 1) IS NULL THEN 1 ELSE 0 END ASC,
+                LOWER(COALESCE((SELECT COALESCE(NULLIF(a_s.sort_name, ''), a_s.name) FROM `book_authors` ba_s INNER JOIN `authors` a_s ON a_s.id = ba_s.author_id WHERE ba_s.book_id = b.id AND ba_s.role = 'author' ORDER BY ba_s.sort_order ASC, a_s.name ASC LIMIT 1), '')) ASC,
+                LOWER(b.title) ASC, b.id DESC",
+            'series_order' => "CASE WHEN b.series_id IS NULL THEN 1 ELSE 0 END ASC,
+                LOWER(COALESCE(s.name, '')) ASC,
+                CASE WHEN b.series_volume IS NULL THEN 1 ELSE 0 END ASC,
+                b.series_volume ASC,
+                LOWER(b.title) ASC, b.id DESC",
+            'recently_opened' => 'CASE WHEN b.last_opened_at IS NULL THEN 1 ELSE 0 END ASC, b.last_opened_at DESC, b.created_at DESC, b.id DESC',
+            'rating_desc' => 'CASE WHEN b.personal_rating IS NULL THEN 1 ELSE 0 END ASC, b.personal_rating DESC, LOWER(b.title) ASC, b.id DESC',
             default => 'b.created_at DESC, b.id DESC',
         };
 
-        $sql = "SELECT b.*, s.name AS series_name
+        $sql = 'SELECT b.*, s.name AS series_name
                 FROM `books` b
-                LEFT JOIN `series` s ON s.id = b.series_id
-                ORDER BY {$orderBy}";
+                LEFT JOIN `series` s ON s.id = b.series_id';
+        if ($where !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+        $sql .= " ORDER BY {$orderBy}";
 
-        $stmt = $this->pdo->query($sql);
-        $books = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $books = $stmt->fetchAll(PDO::FETCH_ASSOC);
         if ($books === []) {
             return [];
         }
@@ -47,10 +208,11 @@ final class BookRepository
         $bookIds = array_map(static fn (array $row): int => (int) $row['id'], $books);
         $placeholders = implode(',', array_fill(0, count($bookIds), '?'));
 
-        // Batch-load authors
+        // Batch-load authors (with IDs for clickable links)
         $authorsByBook = [];
+        $authorItemsByBook = [];
         $authorStmt = $this->pdo->prepare(
-            "SELECT ba.book_id, a.name, ba.role
+            "SELECT ba.book_id, a.id, a.name, ba.role
              FROM `book_authors` ba
              INNER JOIN `authors` a ON a.id = ba.author_id
              WHERE ba.book_id IN ({$placeholders})
@@ -61,6 +223,7 @@ final class BookRepository
             $bid = (int) $row['book_id'];
             if ($row['role'] === 'author') {
                 $authorsByBook[$bid][] = (string) $row['name'];
+                $authorItemsByBook[$bid][] = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
             }
         }
 
@@ -81,10 +244,12 @@ final class BookRepository
         foreach ($books as &$book) {
             $bid = (int) $book['id'];
             $book['id'] = $bid;
+            $book['series_id'] = $book['series_id'] !== null ? (int) $book['series_id'] : null;
             $book['is_favorite'] = (int) $book['is_favorite'] === 1;
             $book['personal_rating'] = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : null;
             $book['series_volume'] = $book['series_volume'] !== null ? (float) $book['series_volume'] : null;
             $book['authors'] = $authorsByBook[$bid] ?? [];
+            $book['author_items'] = $authorItemsByBook[$bid] ?? [];
 
             $files = $filesByBook[$bid] ?? [];
             $formats = [];
@@ -127,6 +292,7 @@ final class BookRepository
         }
 
         $book['id'] = (int) $book['id'];
+        $book['series_id'] = $book['series_id'] !== null ? (int) $book['series_id'] : null;
         $book['is_favorite'] = (int) $book['is_favorite'] === 1;
         $book['personal_rating'] = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : null;
         $book['series_volume'] = $book['series_volume'] !== null ? (float) $book['series_volume'] : null;
@@ -141,38 +307,74 @@ final class BookRepository
         );
         $authorStmt->execute([':book_id' => $id]);
         $authors = [];
+        $authorItems = [];
         $translators = [];
+        $translatorItems = [];
         foreach ($authorStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $item = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
             if ($row['role'] === 'translator') {
-                $translators[] = (string) $row['name'];
+                $translators[] = $item['name'];
+                $translatorItems[] = $item;
             } else {
-                $authors[] = (string) $row['name'];
+                $authors[] = $item['name'];
+                $authorItems[] = $item;
             }
         }
         $book['authors'] = $authors;
+        $book['author_items'] = $authorItems;
         $book['translators'] = $translators;
+        $book['translator_items'] = $translatorItems;
 
         // Genres
         $genreStmt = $this->pdo->prepare(
-            'SELECT g.name
+            'SELECT g.id, g.name
              FROM `book_genres` bg
              INNER JOIN `genres` g ON g.id = bg.genre_id
              WHERE bg.book_id = :book_id
              ORDER BY g.name ASC'
         );
         $genreStmt->execute([':book_id' => $id]);
-        $book['genres'] = array_map(static fn (array $r): string => (string) $r['name'], $genreStmt->fetchAll(PDO::FETCH_ASSOC));
+        $genreRows = $genreStmt->fetchAll(PDO::FETCH_ASSOC);
+        $book['genres'] = array_map(static fn (array $r): string => (string) $r['name'], $genreRows);
+        $book['genre_items'] = array_map(
+            static fn (array $r): array => ['id' => (int) $r['id'], 'name' => (string) $r['name']],
+            $genreRows
+        );
 
         // Tags
         $tagStmt = $this->pdo->prepare(
-            'SELECT t.name
+            'SELECT t.id, t.name
              FROM `book_tags` bt
              INNER JOIN `tags` t ON t.id = bt.tag_id
              WHERE bt.book_id = :book_id
              ORDER BY t.name ASC'
         );
         $tagStmt->execute([':book_id' => $id]);
-        $book['tags'] = array_map(static fn (array $r): string => (string) $r['name'], $tagStmt->fetchAll(PDO::FETCH_ASSOC));
+        $tagRows = $tagStmt->fetchAll(PDO::FETCH_ASSOC);
+        $book['tags'] = array_map(static fn (array $r): string => (string) $r['name'], $tagRows);
+        $book['tag_items'] = array_map(
+            static fn (array $r): array => ['id' => (int) $r['id'], 'name' => (string) $r['name']],
+            $tagRows
+        );
+
+        // Collections
+        $collections = [];
+        try {
+            $colStmt = $this->pdo->prepare(
+                'SELECT c.id, c.name
+                 FROM `collection_books` cb
+                 INNER JOIN `collections` c ON c.id = cb.collection_id
+                 WHERE cb.book_id = :book_id
+                 ORDER BY c.name ASC'
+            );
+            $colStmt->execute([':book_id' => $id]);
+            foreach ($colStmt->fetchAll(PDO::FETCH_ASSOC) as $cRow) {
+                $collections[] = ['id' => (int) $cRow['id'], 'name' => (string) $cRow['name']];
+            }
+        } catch (Throwable) {
+            // Tolerate pre-collection SQLite fixtures gracefully
+        }
+        $book['collections'] = $collections;
 
         // Attached files
         $fileStmt = $this->pdo->prepare(
@@ -603,9 +805,13 @@ final class BookRepository
         $this->pdo->beginTransaction();
         try {
             // Explicit child cleanup ensures safe deletion even if SQLite foreign_keys pragma is off
-            foreach (['book_files', 'book_authors', 'book_genres', 'book_tags'] as $childTable) {
-                $this->pdo->prepare("DELETE FROM `{$childTable}` WHERE book_id = :id")
-                    ->execute([':id' => $id]);
+            foreach (['book_files', 'book_authors', 'book_genres', 'book_tags', 'collection_books', 'reading_progress'] as $childTable) {
+                try {
+                    $this->pdo->prepare("DELETE FROM `{$childTable}` WHERE book_id = :id")
+                        ->execute([':id' => $id]);
+                } catch (Throwable) {
+                    // Ignore missing optional tables in minimal test schemas
+                }
             }
             $this->pdo->prepare('DELETE FROM `books` WHERE id = :id')
                 ->execute([':id' => $id]);
@@ -732,6 +938,33 @@ final class BookRepository
         return $stmt !== false
             ? array_map(static fn (array $r): string => (string) $r['name'], $stmt->fetchAll(PDO::FETCH_ASSOC))
             : [];
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function listAuthorNames(): array
+    {
+        $stmt = $this->pdo->query('SELECT name FROM `authors` ORDER BY name ASC');
+        return $stmt !== false
+            ? array_map(static fn (array $r): string => (string) $r['name'], $stmt->fetchAll(PDO::FETCH_ASSOC))
+            : [];
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function listLanguages(): array
+    {
+        $stmt = $this->pdo->query("SELECT DISTINCT language FROM `books` WHERE language IS NOT NULL AND TRIM(language) != '' ORDER BY LOWER(language) ASC");
+        return $stmt !== false
+            ? array_map(static fn (array $r): string => (string) $r['language'], $stmt->fetchAll(PDO::FETCH_ASSOC))
+            : [];
+    }
+
+    public static function escapeLike(string $value): string
+    {
+        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $value);
     }
 
     private function findOrCreateNamed(string $table, string $name): int

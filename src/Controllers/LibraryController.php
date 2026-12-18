@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
+use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
 use Mythos\Core\Flash;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
+use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Services\FileValidator;
 use Throwable;
 
 final class LibraryController
@@ -20,10 +23,17 @@ final class LibraryController
     private BookRepository $books;
     private View $view;
     private ?ReadingRepository $reading;
+    private ?OrganizationRepository $org;
 
-    public function __construct(Config $config, BookRepository $books, View $view, ?ReadingRepository $reading = null)
-    {
+    public function __construct(
+        Config $config,
+        BookRepository $books,
+        View $view,
+        ?ReadingRepository $reading = null,
+        ?OrganizationRepository $org = null
+    ) {
         $this->reading = $reading;
+        $this->org = $org;
         $this->config = $config;
         $this->books = $books;
         $this->view = $view;
@@ -39,25 +49,52 @@ final class LibraryController
             $viewMode = 'grid';
         }
 
-        $sort = $request->query('sort') ?? $this->books->getSetting('bookshelf_sort', 'date_added_desc');
-        $allowedSorts = ['date_added_desc', 'date_added_asc', 'title_asc', 'title_desc', 'rating_desc', 'recently_opened'];
-        if (!in_array($sort, $allowedSorts, true)) {
-            $sort = 'date_added_desc';
-        }
+        $querySort = $request->query('sort');
+        $sort = ($querySort !== null && $querySort !== '')
+            ? BookRepository::normalizeSort($querySort)
+            : BookRepository::normalizeSort($this->books->getSetting('bookshelf_sort', 'date_added_desc'));
+
+        // Parse & sanitize all Phase 4 search/filter query parameters
+        $filters = $this->parseFilters($request);
+        $hasActiveFilters = $this->hasAnyFilter($filters);
 
         $bookList = [];
+        $totalBookCount = 0;
         try {
-            $bookList = $this->books->listBooks($sort);
+            $totalBookCount = $this->books->countBooks();
+            $bookList = $this->books->queryBooks($filters, $sort);
         } catch (Throwable $e) {
             error_log('[Mythos Library Index] ' . $e->getMessage());
         }
+
+        $facets = [
+            'authors' => [],
+            'series' => [],
+            'genres' => [],
+            'tags' => [],
+            'collections' => [],
+            'formats' => [],
+            'languages' => [],
+        ];
+        if ($this->org !== null) {
+            try {
+                $facets = $this->org->filterFacets();
+            } catch (Throwable $e) {
+                error_log('[Mythos Library Facets] ' . $e->getMessage());
+            }
+        }
+
+        $activeFilterChips = $this->buildActiveFilterChips($filters, $sort, $facets);
+        $advancedFilterCount = $this->countAdvancedFilters($filters);
 
         $progressByBook = [];
         $continueReading = [];
         if ($this->reading !== null) {
             try {
                 $progressByBook = $this->reading->latestPercentByBook();
-                $continueReading = $this->reading->continueReading(8);
+                if (!$hasActiveFilters) {
+                    $continueReading = $this->reading->continueReading(8);
+                }
             } catch (Throwable $e) {
                 error_log('[Mythos Library Progress] ' . $e->getMessage());
             }
@@ -69,10 +106,19 @@ final class LibraryController
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),
+            'extraScripts' => ['/assets/js/library.js'],
             'books' => $bookList,
             'bookCount' => count($bookList),
+            'totalBookCount' => $totalBookCount,
             'viewMode' => $viewMode,
             'currentSort' => $sort,
+            'sortOptions' => BookRepository::SORT_OPTIONS,
+            'filters' => $filters,
+            'hasActiveFilters' => $hasActiveFilters,
+            'activeFilterChips' => $activeFilterChips,
+            'advancedFilterCount' => $advancedFilterCount,
+            'facets' => $facets,
+            'currentQueryString' => $this->buildQueryString($filters, $querySort !== null && $querySort !== '' ? $sort : null),
             'progressByBook' => $progressByBook,
             'continueReading' => $continueReading,
         ], 'layouts/base');
@@ -95,12 +141,12 @@ final class LibraryController
         }
 
         $sort = $request->post('sort');
-        $allowedSorts = ['date_added_desc', 'date_added_asc', 'title_asc', 'title_desc', 'rating_desc', 'recently_opened'];
-        if ($sort !== null && in_array($sort, $allowedSorts, true)) {
+        if ($sort !== null && isset(BookRepository::SORT_OPTIONS[$sort])) {
             $this->books->setSetting('bookshelf_sort', $sort);
         }
 
-        return Response::redirect('/library');
+        $returnTo = Auth::sanitizeNextPath($request->post('return_to'));
+        return Response::redirect($returnTo);
     }
 
     /**
@@ -110,5 +156,218 @@ final class LibraryController
     public function health(Request $request): Response
     {
         return Response::json(['status' => 'ok'], 200);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function parseFilters(Request $request): array
+    {
+        $q = trim((string) ($request->query('q') ?? ''));
+        $status = trim((string) ($request->query('status') ?? ''));
+        if (!in_array($status, FileValidator::READING_STATUSES, true)) {
+            $status = '';
+        }
+
+        $format = strtolower(trim((string) ($request->query('format') ?? '')));
+        if (!isset(FileValidator::FORMAT_MIME_MAP[$format])) {
+            $format = '';
+        }
+
+        $favorite = $request->query('favorite') === '1';
+
+        $ratingRaw = trim((string) ($request->query('rating') ?? ''));
+        $rating = '';
+        if ($ratingRaw === 'unrated') {
+            $rating = 'unrated';
+        } elseif (preg_match('/^[1-5]$/', $ratingRaw) === 1) {
+            $rating = $ratingRaw;
+        }
+
+        $author = $this->parsePositiveInt($request->query('author'));
+        $series = $this->parsePositiveInt($request->query('series'));
+        $genre = $this->parsePositiveInt($request->query('genre'));
+        $tag = $this->parsePositiveInt($request->query('tag'));
+        $collection = $this->parsePositiveInt($request->query('collection'));
+        $language = trim((string) ($request->query('language') ?? ''));
+
+        return [
+            'q' => mb_substr($q, 0, 200, 'UTF-8'),
+            'status' => $status,
+            'format' => $format,
+            'favorite' => $favorite,
+            'rating' => $rating,
+            'author' => $author,
+            'series' => $series,
+            'genre' => $genre,
+            'tag' => $tag,
+            'collection' => $collection,
+            'language' => mb_substr($language, 0, 32, 'UTF-8'),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     */
+    private function hasAnyFilter(array $filters): bool
+    {
+        return $filters['q'] !== ''
+            || $filters['status'] !== ''
+            || $filters['format'] !== ''
+            || $filters['favorite'] === true
+            || $filters['rating'] !== ''
+            || $filters['author'] !== null
+            || $filters['series'] !== null
+            || $filters['genre'] !== null
+            || $filters['tag'] !== null
+            || $filters['collection'] !== null
+            || $filters['language'] !== '';
+    }
+
+    /**
+     * Counts filters living inside the expandable filter panel/sheet (excluding top-level q).
+     *
+     * @param array<string, mixed> $filters
+     */
+    private function countAdvancedFilters(array $filters): int
+    {
+        $count = 0;
+        foreach (['status', 'format', 'rating', 'language'] as $key) {
+            if (($filters[$key] ?? '') !== '') {
+                $count++;
+            }
+        }
+        if (!empty($filters['favorite'])) {
+            $count++;
+        }
+        foreach (['author', 'series', 'genre', 'tag', 'collection'] as $key) {
+            if (($filters[$key] ?? null) !== null) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * Builds removable chip metadata for every currently active filter.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, list<array<string, mixed>>> $facets
+     * @return list<array{label: string, removeUrl: string}>
+     */
+    private function buildActiveFilterChips(array $filters, string $sort, array $facets): array
+    {
+        $chips = [];
+
+        $addChip = function (string $key, string $label) use (&$chips, $filters, $sort): void {
+            $without = $filters;
+            $without[$key] = is_bool($filters[$key]) ? false : (is_int($filters[$key]) ? null : '');
+            $qs = $this->buildQueryString($without, $sort !== 'date_added_desc' ? $sort : null);
+            $chips[] = [
+                'label' => $label,
+                'removeUrl' => '/library' . ($qs !== '' ? '?' . $qs : ''),
+            ];
+        };
+
+        if ($filters['q'] !== '') {
+            $addChip('q', 'Search: "' . $filters['q'] . '"');
+        }
+        if ($filters['favorite']) {
+            $addChip('favorite', 'Favorites');
+        }
+        if ($filters['status'] !== '') {
+            $addChip('status', 'Status: ' . FileValidator::readingStatusLabel((string) $filters['status']));
+        }
+        if ($filters['format'] !== '') {
+            $addChip('format', 'Format: ' . strtoupper((string) $filters['format']));
+        }
+        if ($filters['rating'] !== '') {
+            $ratingLabel = $filters['rating'] === 'unrated'
+                ? 'Unrated'
+                : ($filters['rating'] === '5' ? '5 Stars' : $filters['rating'] . '+ Stars');
+            $addChip('rating', 'Rating: ' . $ratingLabel);
+        }
+        if ($filters['collection'] !== null) {
+            $name = $this->lookupFacetName($facets['collections'], (int) $filters['collection']) ?? ('#' . $filters['collection']);
+            $addChip('collection', 'Collection: ' . $name);
+        }
+        if ($filters['series'] !== null) {
+            $name = $this->lookupFacetName($facets['series'], (int) $filters['series']) ?? ('#' . $filters['series']);
+            $addChip('series', 'Series: ' . $name);
+        }
+        if ($filters['author'] !== null) {
+            $name = $this->lookupFacetName($facets['authors'], (int) $filters['author']) ?? ('#' . $filters['author']);
+            $addChip('author', 'Author: ' . $name);
+        }
+        if ($filters['genre'] !== null) {
+            $name = $this->lookupFacetName($facets['genres'], (int) $filters['genre']) ?? ('#' . $filters['genre']);
+            $addChip('genre', 'Genre: ' . $name);
+        }
+        if ($filters['tag'] !== null) {
+            $name = $this->lookupFacetName($facets['tags'], (int) $filters['tag']) ?? ('#' . $filters['tag']);
+            $addChip('tag', 'Tag: #' . $name);
+        }
+        if ($filters['language'] !== '') {
+            $addChip('language', 'Language: ' . $filters['language']);
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     */
+    private function lookupFacetName(array $items, int $id): ?string
+    {
+        foreach ($items as $item) {
+            if ((int) ($item['id'] ?? 0) === $id) {
+                return (string) ($item['name'] ?? '');
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     */
+    private function buildQueryString(array $filters, ?string $sort = null): string
+    {
+        $params = [];
+        if ($filters['q'] !== '') {
+            $params['q'] = $filters['q'];
+        }
+        if ($filters['status'] !== '') {
+            $params['status'] = $filters['status'];
+        }
+        if ($filters['format'] !== '') {
+            $params['format'] = $filters['format'];
+        }
+        if (!empty($filters['favorite'])) {
+            $params['favorite'] = '1';
+        }
+        if ($filters['rating'] !== '') {
+            $params['rating'] = $filters['rating'];
+        }
+        foreach (['author', 'series', 'genre', 'tag', 'collection'] as $idKey) {
+            if ($filters[$idKey] !== null) {
+                $params[$idKey] = (string) $filters[$idKey];
+            }
+        }
+        if ($filters['language'] !== '') {
+            $params['language'] = $filters['language'];
+        }
+        if ($sort !== null && $sort !== '') {
+            $params['sort'] = $sort;
+        }
+        return http_build_query($params);
+    }
+
+    private function parsePositiveInt(?string $raw): ?int
+    {
+        if ($raw === null || preg_match('/^\d+$/', $raw) !== 1) {
+            return null;
+        }
+        $val = (int) $raw;
+        return $val > 0 ? $val : null;
     }
 }
