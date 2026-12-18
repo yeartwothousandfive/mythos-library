@@ -145,12 +145,31 @@ final class Config
 
     public function dbHost(): string
     {
-        return $this->get('DB_HOST', '127.0.0.1');
+        $raw = trim($this->get('DB_HOST', '127.0.0.1'));
+        // Gracefully handle accidental "host:port" values pasted into DB_HOST
+        if (str_contains($raw, ':') && !str_starts_with($raw, '[')) {
+            $parts = explode(':', $raw, 2);
+            if (ctype_digit($parts[1])) {
+                return $parts[0];
+            }
+        }
+        return $raw;
     }
 
     public function dbPort(): int
     {
-        return (int) $this->get('DB_PORT', '3306');
+        $explicit = trim($this->get('DB_PORT', ''));
+        if ($explicit !== '' && ctype_digit($explicit)) {
+            return (int) $explicit;
+        }
+        $rawHost = trim($this->get('DB_HOST', ''));
+        if (str_contains($rawHost, ':') && !str_starts_with($rawHost, '[')) {
+            $parts = explode(':', $rawHost, 2);
+            if (ctype_digit($parts[1])) {
+                return (int) $parts[1];
+            }
+        }
+        return 3306;
     }
 
     public function dbName(): string
@@ -170,21 +189,33 @@ final class Config
 
     public function dbSslCa(): string
     {
-        return trim($this->get('DB_SSL_CA', ''));
+        return trim($this->get('DB_SSL_CA', ''), " \t\n\r\0\x0B\"'");
     }
 
     /**
      * Resolves the TLS CA bundle path for TiDB Cloud Starter / MySQL TLS connections.
-     * Auto-detects the system CA bundle when DB_SSL_CA is "system" or when connecting on TiDB port 4000.
+     * Auto-detects the system CA bundle when DB_SSL_CA is "system"/"auto"/"true",
+     * when connecting on TiDB port 4000, or when DB_HOST targets tidbcloud.com.
      */
     public function resolveDbSslCa(): string
     {
         $configured = $this->dbSslCa();
-        if ($configured !== '' && strtolower($configured) !== 'system' && strtolower($configured) !== 'auto') {
+        $lower = strtolower($configured);
+
+        if (
+            $configured !== ''
+            && !in_array($lower, ['system', 'auto', 'true', '1', 'require', 'required'], true)
+            && is_file($configured)
+            && is_readable($configured)
+        ) {
             return $configured;
         }
 
-        if ($configured === '' && $this->dbPort() !== 4000) {
+        $needsTls = $configured !== ''
+            || $this->dbPort() === 4000
+            || str_contains(strtolower($this->dbHost()), 'tidbcloud.com');
+
+        if (!$needsTls) {
             return '';
         }
 
@@ -200,7 +231,7 @@ final class Config
             }
         }
 
-        return $configured !== '' && strtolower($configured) !== 'system' && strtolower($configured) !== 'auto'
+        return $configured !== '' && !in_array($lower, ['system', 'auto', 'true', '1', 'require', 'required'], true)
             ? $configured
             : '';
     }

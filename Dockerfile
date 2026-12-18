@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         libzip-dev \
         unzip \
+    && update-ca-certificates \
     && docker-php-ext-install -j"$(nproc)" pdo_mysql zip opcache \
     && a2enmod rewrite headers \
     && rm -rf /var/lib/apt/lists/*

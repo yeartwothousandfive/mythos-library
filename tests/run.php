@@ -1146,6 +1146,15 @@ try {
         assertTrue(!$weakCfg->isStrongAppKey(), 'Detects placeholder APP_KEY as weak');
         assertTrue($weakCfg->autoMigrate() === true && $weakCfg->forceHttps() === true, 'Parses AUTO_MIGRATE and production FORCE_HTTPS defaults');
 
+        $tidbHostPortCfg = Config::fromArray(dirname(__DIR__), [
+            'DB_HOST' => 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000',
+        ]);
+        assertTrue(
+            $tidbHostPortCfg->dbHost() === 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com'
+            && $tidbHostPortCfg->dbPort() === 4000,
+            'Extracts host and port cleanly when DB_HOST includes :4000'
+        );
+
         $prodPreflightWeak = $preflightService->run($weakCfg, $pdo, new R2Storage('', '', '', ''), false, false);
         assertTrue($prodPreflightWeak['overall'] === 'fail' && $prodPreflightWeak['failed'] >= 3, 'Preflight flags missing PIN, weak APP_KEY, and missing R2 in production');
 
