@@ -73,10 +73,10 @@ use Mythos\Services\FileValidator;
     </div>
 
     <div class="upload-dropzone" id="upload-dropzone" tabindex="0" role="button" aria-label="Choose or drop book files to upload">
+        <!-- Omit accept attribute so mobile OS file pickers (Android/iOS) don't grey out .cbz/.cbr/.mobi files with unknown MIME/UTI mappings; validated in uploader.js & UploadController -->
         <input type="file"
                id="book-file-input"
                class="sr-only"
-               accept=".epub,.pdf,.cbz,.cbr,.mobi,.txt"
                multiple
                <?= !$storageConfigured ? 'disabled' : '' ?>>
         <div class="dropzone-icon" aria-hidden="true">&#8682;</div>

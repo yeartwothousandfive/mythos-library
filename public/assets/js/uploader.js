@@ -549,8 +549,37 @@
             attachInput.addEventListener('cancel', markFilePickerClosed);
             attachInput.addEventListener('change', () => {
                 markFilePickerClosed();
-                const hasFile = attachInput.files && attachInput.files.length > 0;
-                attachBtn.disabled = !hasFile;
+                const file = attachInput.files && attachInput.files[0];
+                if (!file) {
+                    attachBtn.disabled = true;
+                    attachStatus.hidden = true;
+                    return;
+                }
+
+                const ext = getExtension(file.name);
+                if (!ALLOWED_EXTS.includes(ext)) {
+                    attachBtn.disabled = true;
+                    attachStatus.hidden = false;
+                    attachStatus.className = 'attach-status is-error';
+                    attachStatus.textContent = 'Unsupported format ".' + (ext || '?') + '". Allowed: EPUB, PDF, CBZ, CBR, MOBI, TXT.';
+                    return;
+                }
+                if (file.size <= 0) {
+                    attachBtn.disabled = true;
+                    attachStatus.hidden = false;
+                    attachStatus.className = 'attach-status is-error';
+                    attachStatus.textContent = 'File is empty.';
+                    return;
+                }
+                if (file.size > maxBytes) {
+                    attachBtn.disabled = true;
+                    attachStatus.hidden = false;
+                    attachStatus.className = 'attach-status is-error';
+                    attachStatus.textContent = 'File exceeds maximum upload size of ' + maxMb + ' MB.';
+                    return;
+                }
+
+                attachBtn.disabled = false;
                 attachStatus.hidden = true;
             });
 

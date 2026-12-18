@@ -358,10 +358,10 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                     <h3 class="subsection-title">Attach Another Format</h3>
                     <p class="field-hint">Keep multiple editions or formats (e.g., EPUB + PDF) under the same book entry.</p>
                     <div class="attach-row">
+                        <!-- Omit accept attribute so mobile OS file pickers don't grey out .cbz/.cbr/.mobi files; validated in uploader.js & UploadController -->
                         <input type="file"
                                id="attach-file-input"
-                               class="file-input-inline"
-                               accept=".epub,.pdf,.cbz,.cbr,.mobi,.txt">
+                               class="file-input-inline">
                         <button type="button" id="attach-upload-btn" class="btn btn-outline btn-sm" disabled>
                             Upload Format
                         </button>
