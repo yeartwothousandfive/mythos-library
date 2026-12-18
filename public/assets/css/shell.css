@@ -13,6 +13,7 @@ html {
 
 body {
     touch-action: manipulation;
+    overflow-x: clip;
 }
 
 /* Interface chrome behaves like native UI (no accidental text selection / callouts while tapping) */
@@ -51,39 +52,7 @@ body {
     left: 0;
 }
 
-/* Cross-document page transitions (Chrome/Android): header and tab bar stay put, content fades */
-@view-transition {
-    navigation: auto;
-}
-
-.topbar {
-    view-transition-name: app-topbar;
-}
-
-.tabbar {
-    view-transition-name: app-tabbar;
-}
-
-::view-transition-old(root) {
-    animation: 110ms ease-out both shell-fade-out;
-}
-
-::view-transition-new(root) {
-    animation: 190ms ease-out both shell-fade-in;
-}
-
-@keyframes shell-fade-out {
-    to {
-        opacity: 0;
-    }
-}
-
-@keyframes shell-fade-in {
-    from {
-        opacity: 0;
-        transform: translateY(6px);
-    }
-}
+/* Keep fixed chrome free of view-transition layer extraction (prevents Firefox Android fixed-bottom loss) */
 
 /* ---------- Desktop defaults: hide the mobile-only chrome ---------- */
 .appbar-btn,
@@ -385,12 +354,13 @@ body {
         left: 0;
         right: 0;
         bottom: 0;
-        z-index: 30;
+        width: 100%;
+        z-index: 40;
         display: flex;
-        background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
-        -webkit-backdrop-filter: saturate(160%) blur(14px);
-        backdrop-filter: saturate(160%) blur(14px);
+        background: var(--bg-surface);
         border-top: 1px solid var(--border-subtle);
+        box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.14);
+        transform: translate3d(0, 0, 0);
         padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     }
 
@@ -625,11 +595,5 @@ body {
     *::after {
         animation-duration: 0.01ms !important;
         transition-duration: 0.01ms !important;
-    }
-
-    ::view-transition-group(*),
-    ::view-transition-old(*),
-    ::view-transition-new(*) {
-        animation: none !important;
     }
 }

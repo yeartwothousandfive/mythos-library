@@ -100,6 +100,54 @@
         });
     });
 
+    // ---- Keep bottom tab bar visible when Firefox/mobile dynamic toolbar shifts viewport -----
+    const tabbar = document.querySelector('.tabbar');
+    if (tabbar && window.visualViewport) {
+        let rafId = 0;
+        const syncTabbarViewport = () => {
+            rafId = 0;
+            if (window.getComputedStyle(tabbar).display === 'none') {
+                if (tabbar.dataset.vvOffset && tabbar.dataset.vvOffset !== '0') {
+                    tabbar.style.bottom = '';
+                    tabbar.dataset.vvOffset = '0';
+                }
+                return;
+            }
+            const vv = window.visualViewport;
+            if (!vv || vv.scale > 1.05) {
+                tabbar.style.bottom = '';
+                tabbar.dataset.vvOffset = '0';
+                return;
+            }
+            const currentOffset = parseFloat(tabbar.dataset.vvOffset || '0') || 0;
+            const rect = tabbar.getBoundingClientRect();
+            const naturalBottom = rect.bottom + currentOffset;
+            const visibleBottom = vv.offsetTop + vv.height;
+            const hiddenBelow = Math.round(naturalBottom - visibleBottom);
+
+            // Offset only for browser dynamic toolbars (1–140px), never for on-screen keyboards
+            if (hiddenBelow > 1 && hiddenBelow <= 140) {
+                if (hiddenBelow !== currentOffset) {
+                    tabbar.style.bottom = `${hiddenBelow}px`;
+                    tabbar.dataset.vvOffset = String(hiddenBelow);
+                }
+            } else if (currentOffset !== 0) {
+                tabbar.style.bottom = '';
+                tabbar.dataset.vvOffset = '0';
+            }
+        };
+
+        const scheduleTabbarSync = () => {
+            if (!rafId) rafId = requestAnimationFrame(syncTabbarViewport);
+        };
+
+        window.visualViewport.addEventListener('resize', scheduleTabbarSync, { passive: true });
+        window.visualViewport.addEventListener('scroll', scheduleTabbarSync, { passive: true });
+        window.addEventListener('scroll', scheduleTabbarSync, { passive: true });
+        window.addEventListener('pageshow', scheduleTabbarSync);
+        scheduleTabbarSync();
+    }
+
     // ---- Service worker (static assets only; never caches private pages or books) ------------
     if ('serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
         window.addEventListener('load', () => {
