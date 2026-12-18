@@ -109,6 +109,7 @@ try {
     $router->post('/books/{id}/delete', [$bookController, 'delete'], requireAuth: true);
     $router->post('/books/{id}/favorite', [$bookController, 'toggleFavorite'], requireAuth: true);
     $router->post('/books/{id}/status', [$bookController, 'updateStatus'], requireAuth: true);
+    $router->post('/books/{id}/rating', [$bookController, 'updateRating'], requireAuth: true);
     $router->get('/books/{id}/cover', [$bookController, 'cover'], requireAuth: true);
     $router->get('/books/{id}/files/{fileId}/download', [$bookController, 'downloadFile'], requireAuth: true);
     $router->post('/books/{id}/files/{fileId}/primary', [$bookController, 'setPrimaryFile'], requireAuth: true);

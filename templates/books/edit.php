@@ -146,15 +146,66 @@ $volStr = $book['series_volume'] !== null
             </div>
 
             <div class="form-field">
-                <label for="field-rating">Personal Rating</label>
-                <select id="field-rating" name="personal_rating">
-                    <option value="">Unrated</option>
-                    <?php for ($r = 5; $r >= 1; $r--): ?>
-                        <option value="<?= $r ?>" <?= $rating === $r ? 'selected' : '' ?>>
-                            <?= $r ?> / 5 Stars
-                        </option>
-                    <?php endfor; ?>
-                </select>
+                <label id="field-rating-label">Personal Rating</label>
+                <?php
+                $currentRating = $rating ?? 0;
+                $ratingLabels = [
+                    0 => 'Unrated — slide or tap',
+                    1 => '1 / 5 · Didn’t like it',
+                    2 => '2 / 5 · It was okay',
+                    3 => '3 / 5 · Liked it',
+                    4 => '4 / 5 · Really liked it',
+                    5 => '5 / 5 · Masterpiece',
+                ];
+                ?>
+                <div class="star-rating-widget star-rating-widget--form"
+                     data-star-slider
+                     data-rating-value="<?= $e((string) $currentRating) ?>"
+                     data-empty-label="Unrated — slide or tap">
+                    <input type="hidden" id="field-rating" name="personal_rating" value="<?= $currentRating > 0 ? $e((string) $currentRating) : '' ?>" data-rating-input>
+
+                    <div class="star-rating-controls">
+                        <div class="star-slider-track"
+                             data-star-track
+                             role="slider"
+                             tabindex="0"
+                             aria-labelledby="field-rating-label"
+                             aria-valuemin="0"
+                             aria-valuemax="5"
+                             aria-valuenow="<?= $e((string) $currentRating) ?>"
+                             aria-valuetext="<?= $e($currentRating > 0 ? $currentRating . ' out of 5 stars' : 'Unrated') ?>">
+                            <?php for ($s = 1; $s <= 5; $s++): ?>
+                                <span class="star-slider-item<?= $s <= $currentRating ? ' is-filled' : '' ?>" data-star-value="<?= $s ?>" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" class="star-slider-svg" focusable="false">
+                                        <path d="M12 2.4l2.92 5.91 6.53.95-4.72 4.6 1.11 6.5L12 17.27l-5.84 3.09 1.11-6.5-4.72-4.6 6.53-.95L12 2.4z"/>
+                                    </svg>
+                                </span>
+                            <?php endfor; ?>
+                        </div>
+
+                        <button type="button"
+                                class="star-rating-clear"
+                                data-rating-clear
+                                aria-label="Clear rating"
+                                <?= $currentRating === 0 ? 'hidden' : '' ?>>
+                            Clear
+                        </button>
+                    </div>
+
+                    <span class="star-rating-caption<?= $currentRating > 0 ? ' is-rated' : '' ?>" data-rating-caption aria-live="polite">
+                        <?= $e($ratingLabels[$currentRating] ?? $ratingLabels[0]) ?>
+                    </span>
+                </div>
+                <noscript>
+                    <select name="personal_rating">
+                        <option value="">Unrated</option>
+                        <?php for ($r = 5; $r >= 1; $r--): ?>
+                            <option value="<?= $r ?>" <?= $rating === $r ? 'selected' : '' ?>>
+                                <?= $r ?> / 5 Stars
+                            </option>
+                        <?php endfor; ?>
+                    </select>
+                </noscript>
             </div>
 
             <div class="form-field form-checkbox-align">

@@ -93,6 +93,270 @@
         });
     }
 
+    // 3b. Play Store-style Interactive 5-Star Rating Slider (Book Detail & Edit Book)
+    const RATING_LABELS = {
+        1: '1 / 5 · Didn’t like it',
+        2: '2 / 5 · It was okay',
+        3: '3 / 5 · Liked it',
+        4: '4 / 5 · Really liked it',
+        5: '5 / 5 · Masterpiece',
+    };
+
+    document.querySelectorAll('[data-star-slider]').forEach((widget) => {
+        const track = widget.querySelector('[data-star-track]');
+        const stars = Array.from(widget.querySelectorAll('[data-star-value]'));
+        const input = widget.querySelector('[data-rating-input]');
+        const caption = widget.querySelector('[data-rating-caption]');
+        const clearBtn = widget.querySelector('[data-rating-clear]');
+        const statusEl = widget.querySelector('[data-rating-status]');
+        const saveUrl = widget.getAttribute('data-rating-url') || '';
+        const emptyLabel = widget.getAttribute('data-empty-label') || 'Slide or tap to rate';
+
+        if (!track || stars.length === 0) return;
+
+        let committedValue = Math.max(0, Math.min(5, Number(widget.getAttribute('data-rating-value') || '0') || 0));
+        let previewValue = committedValue;
+        let isDragging = false;
+        let activePointerId = null;
+        let requestSeq = 0;
+        let statusTimer = null;
+
+        function hapticTick() {
+            try {
+                if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                    navigator.vibrate(8);
+                }
+            } catch {
+                // Ignore vibration errors on unsupported browsers
+            }
+        }
+
+        function labelFor(val) {
+            return val >= 1 && val <= 5 ? RATING_LABELS[val] : emptyLabel;
+        }
+
+        function renderStars(displayVal, activeStar = 0, isPreview = false) {
+            stars.forEach((starEl) => {
+                const idx = Number(starEl.getAttribute('data-star-value') || '0');
+                starEl.classList.toggle('is-filled', idx <= displayVal);
+                starEl.classList.toggle('is-active-star', activeStar > 0 && idx === activeStar);
+            });
+            widget.classList.toggle('is-previewing', isPreview);
+            if (caption) {
+                caption.textContent = labelFor(displayVal);
+                caption.classList.toggle('is-rated', displayVal > 0);
+            }
+            if (clearBtn) {
+                clearBtn.hidden = committedValue === 0 && !isDragging;
+            }
+        }
+
+        function triggerCommitPop(val) {
+            stars.forEach((starEl) => {
+                const idx = Number(starEl.getAttribute('data-star-value') || '0');
+                starEl.classList.remove('is-popping');
+                if (val > 0 && idx <= val) {
+                    // Force reflow so rapid consecutive commits replay cleanly
+                    void starEl.offsetWidth;
+                    starEl.classList.add('is-popping');
+                }
+            });
+        }
+
+        function syncAttributes(val) {
+            widget.setAttribute('data-rating-value', String(val));
+            if (input) {
+                input.value = val > 0 ? String(val) : '';
+            }
+            track.setAttribute('aria-valuenow', String(val));
+            track.setAttribute('aria-valuetext', val > 0 ? val + ' out of 5 stars' : 'Unrated');
+            if (clearBtn) {
+                clearBtn.hidden = val === 0;
+            }
+        }
+
+        function setStatus(text, isError = false) {
+            if (!statusEl) return;
+            if (statusTimer) {
+                window.clearTimeout(statusTimer);
+                statusTimer = null;
+            }
+            statusEl.textContent = text;
+            statusEl.classList.toggle('is-error', isError);
+            statusEl.classList.toggle('is-visible', Boolean(text));
+            if (text && !isError) {
+                statusTimer = window.setTimeout(() => {
+                    statusEl.classList.remove('is-visible');
+                }, 1800);
+            }
+        }
+
+        function valueFromClientX(clientX, allowZero) {
+            const rect = track.getBoundingClientRect();
+            if (rect.width <= 0) return committedValue;
+            const relX = clientX - rect.left;
+            if (allowZero && relX < 4) {
+                return 0;
+            }
+            const ratio = Math.max(0, Math.min(1, relX / rect.width));
+            return Math.max(1, Math.min(5, Math.ceil(ratio * 5)));
+        }
+
+        async function commitRating(nextVal) {
+            const normalized = Math.max(0, Math.min(5, Math.round(nextVal)));
+            const previousVal = committedValue;
+            committedValue = normalized;
+            previewValue = normalized;
+
+            syncAttributes(normalized);
+            renderStars(normalized, 0, false);
+            if (normalized > 0) {
+                triggerCommitPop(normalized);
+            }
+
+            if (!saveUrl || normalized === previousVal) {
+                return;
+            }
+
+            const seq = ++requestSeq;
+            setStatus('Saving…', false);
+
+            try {
+                const response = await fetch(saveUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'fetch',
+                        'X-CSRF-Token': csrfToken,
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ personal_rating: normalized > 0 ? normalized : null }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (seq !== requestSeq) return;
+
+                if (response.ok && data.ok) {
+                    const serverVal = data.personal_rating ? Number(data.personal_rating) : 0;
+                    committedValue = serverVal;
+                    previewValue = serverVal;
+                    syncAttributes(serverVal);
+                    renderStars(serverVal, 0, false);
+                    setStatus(serverVal > 0 ? 'Saved' : 'Cleared', false);
+                } else {
+                    throw new Error(data.error || 'Could not save rating.');
+                }
+            } catch {
+                if (seq !== requestSeq) return;
+                committedValue = previousVal;
+                previewValue = previousVal;
+                syncAttributes(previousVal);
+                renderStars(previousVal, 0, false);
+                setStatus('Could not save', true);
+            }
+        }
+
+        track.addEventListener('pointerdown', (event) => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            event.preventDefault();
+            isDragging = true;
+            activePointerId = event.pointerId;
+            widget.classList.add('is-sliding');
+            try {
+                track.setPointerCapture(event.pointerId);
+            } catch {
+                // Ignore if capture is unsupported
+            }
+
+            const val = valueFromClientX(event.clientX, false);
+            if (val !== previewValue) {
+                hapticTick();
+            }
+            previewValue = val;
+            renderStars(val, val, true);
+        });
+
+        track.addEventListener('pointermove', (event) => {
+            if (isDragging && event.pointerId === activePointerId) {
+                const val = valueFromClientX(event.clientX, true);
+                if (val !== previewValue) {
+                    previewValue = val;
+                    hapticTick();
+                }
+                renderStars(val, val, true);
+            } else if (!isDragging && event.pointerType === 'mouse') {
+                const val = valueFromClientX(event.clientX, false);
+                renderStars(val, val, true);
+            }
+        });
+
+        function finishSlide(event) {
+            if (!isDragging || event.pointerId !== activePointerId) return;
+            isDragging = false;
+            activePointerId = null;
+            widget.classList.remove('is-sliding');
+            try {
+                if (track.hasPointerCapture(event.pointerId)) {
+                    track.releasePointerCapture(event.pointerId);
+                }
+            } catch {
+                // Ignore
+            }
+            commitRating(previewValue);
+        }
+
+        track.addEventListener('pointerup', finishSlide);
+
+        track.addEventListener('pointercancel', (event) => {
+            if (!isDragging || event.pointerId !== activePointerId) return;
+            isDragging = false;
+            activePointerId = null;
+            widget.classList.remove('is-sliding');
+            previewValue = committedValue;
+            renderStars(committedValue, 0, false);
+        });
+
+        track.addEventListener('pointerleave', () => {
+            if (!isDragging) {
+                previewValue = committedValue;
+                renderStars(committedValue, 0, false);
+            }
+        });
+
+        track.addEventListener('keydown', (event) => {
+            let next = null;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+                next = Math.min(5, committedValue + 1);
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+                next = Math.max(0, committedValue - 1);
+            } else if (event.key === 'Home' || event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') {
+                next = 0;
+            } else if (event.key === 'End') {
+                next = 5;
+            } else if (/^[1-5]$/.test(event.key)) {
+                next = Number(event.key);
+            }
+
+            if (next !== null) {
+                event.preventDefault();
+                commitRating(next);
+            }
+        });
+
+        if (clearBtn) {
+            clearBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                commitRating(0);
+            });
+        }
+
+        if (widget.tagName === 'FORM') {
+            widget.addEventListener('submit', (event) => {
+                event.preventDefault();
+            });
+        }
+    });
+
     // 4. Custom Cover Image Live Preview on Edit Book page (with mobile picker lock guard)
     const coverInput = document.getElementById('field-cover-image');
     const coverImg = document.getElementById('cover-preview-img');

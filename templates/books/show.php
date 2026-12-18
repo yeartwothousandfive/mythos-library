@@ -204,14 +204,6 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                 </button>
             </form>
 
-            <?php if ($book['personal_rating'] !== null): ?>
-                <div class="rating-display" aria-label="Personal rating: <?= $e((string) $book['personal_rating']) ?> out of 5">
-                    <?php for ($s = 1; $s <= 5; $s++): ?>
-                        <span class="star <?= $s <= (int) $book['personal_rating'] ? 'is-filled' : '' ?>">&#9733;</span>
-                    <?php endfor; ?>
-                </div>
-            <?php endif; ?>
-
             <button type="button"
                     class="btn btn-danger-outline btn-sm ml-auto"
                     data-delete-book-id="<?= $e((string) $bookId) ?>"
@@ -220,6 +212,75 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                 Delete Book
             </button>
         </div>
+
+        <!-- Play Store-style Interactive 5-Star Rating Slider -->
+        <?php
+        $currentRating = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : 0;
+        $ratingLabels = [
+            0 => 'Slide or tap to rate',
+            1 => '1 / 5 · Didn’t like it',
+            2 => '2 / 5 · It was okay',
+            3 => '3 / 5 · Liked it',
+            4 => '4 / 5 · Really liked it',
+            5 => '5 / 5 · Masterpiece',
+        ];
+        ?>
+        <form method="post"
+              action="/books/<?= $e((string) $bookId) ?>/rating"
+              class="book-rating-bar star-rating-widget"
+              data-star-slider
+              data-rating-url="/books/<?= $e((string) $bookId) ?>/rating"
+              data-rating-value="<?= $e((string) $currentRating) ?>"
+              data-empty-label="Slide or tap to rate">
+            <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+            <input type="hidden" name="personal_rating" value="<?= $currentRating > 0 ? $e((string) $currentRating) : '' ?>" data-rating-input>
+
+            <div class="star-rating-head">
+                <span class="star-rating-title">Rate this book</span>
+                <span class="star-rating-caption<?= $currentRating > 0 ? ' is-rated' : '' ?>" data-rating-caption aria-live="polite">
+                    <?= $e($ratingLabels[$currentRating] ?? $ratingLabels[0]) ?>
+                </span>
+            </div>
+
+            <div class="star-rating-controls">
+                <div class="star-slider-track"
+                     data-star-track
+                     role="slider"
+                     tabindex="0"
+                     aria-label="Personal rating"
+                     aria-valuemin="0"
+                     aria-valuemax="5"
+                     aria-valuenow="<?= $e((string) $currentRating) ?>"
+                     aria-valuetext="<?= $e($currentRating > 0 ? $currentRating . ' out of 5 stars' : 'Unrated') ?>">
+                    <?php for ($s = 1; $s <= 5; $s++): ?>
+                        <span class="star-slider-item<?= $s <= $currentRating ? ' is-filled' : '' ?>" data-star-value="<?= $s ?>" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" class="star-slider-svg" focusable="false">
+                                <path d="M12 2.4l2.92 5.91 6.53.95-4.72 4.6 1.11 6.5L12 17.27l-5.84 3.09 1.11-6.5-4.72-4.6 6.53-.95L12 2.4z"/>
+                            </svg>
+                        </span>
+                    <?php endfor; ?>
+                </div>
+
+                <button type="button"
+                        class="star-rating-clear"
+                        data-rating-clear
+                        aria-label="Clear rating"
+                        <?= $currentRating === 0 ? 'hidden' : '' ?>>
+                    Clear
+                </button>
+
+                <span class="star-rating-status" data-rating-status aria-live="polite"></span>
+            </div>
+
+            <noscript>
+                <div class="star-rating-noscript">
+                    <?php for ($s = 1; $s <= 5; $s++): ?>
+                        <button type="submit" name="personal_rating" value="<?= $s ?>" class="btn btn-sm btn-outline"><?= $s ?> ★</button>
+                    <?php endfor; ?>
+                    <button type="submit" name="personal_rating" value="" class="btn btn-sm btn-ghost">Clear</button>
+                </div>
+            </noscript>
+        </form>
 
         <!-- Synopsis -->
         <section class="detail-section">

@@ -468,6 +468,7 @@ try {
         $router->post('/books/{id}/delete', [$bookCtrl, 'delete'], requireAuth: true);
         $router->post('/books/{id}/favorite', [$bookCtrl, 'toggleFavorite'], requireAuth: true);
         $router->post('/books/{id}/status', [$bookCtrl, 'updateStatus'], requireAuth: true);
+        $router->post('/books/{id}/rating', [$bookCtrl, 'updateRating'], requireAuth: true);
         $router->get('/books/{id}/files/{fileId}/download', [$bookCtrl, 'downloadFile'], requireAuth: true);
         $router->post('/books/{id}/files/{fileId}/primary', [$bookCtrl, 'setPrimaryFile'], requireAuth: true);
         $router->post('/api/uploads/init', [$uploadCtrl, 'init'], requireAuth: true);
@@ -758,6 +759,22 @@ try {
 
         $statusRes = $router->dispatch(new Request('POST', "/books/{$bookId}/status", [], ['_csrf' => $csrf, 'reading_status' => 'reading']), $auth, $view);
         assertTrue($statusRes->status() === 302 && $repo->findBookById($bookId)['reading_status'] === 'reading', 'Updates reading status cleanly');
+
+        // Quick 5-star rating slider endpoint (set, validate, clear) & slider markup rendering
+        $rateRes = $router->dispatch(new Request('POST', "/books/{$bookId}/rating", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['personal_rating' => 4])), $auth, $view);
+        assertTrue($rateRes->status() === 200 && json_decode($rateRes->body(), true)['personal_rating'] === 4 && $repo->findBookById($bookId)['personal_rating'] === 4, 'Quick rating endpoint sets 4-star rating');
+
+        $invalidRateRes = $router->dispatch(new Request('POST', "/books/{$bookId}/rating", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['personal_rating' => 6])), $auth, $view);
+        assertTrue($invalidRateRes->status() === 422 && $repo->findBookById($bookId)['personal_rating'] === 4, 'Quick rating endpoint rejects out-of-range rating');
+
+        $clearRateRes = $router->dispatch(new Request('POST', "/books/{$bookId}/rating", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode(['personal_rating' => null])), $auth, $view);
+        assertTrue($clearRateRes->status() === 200 && json_decode($clearRateRes->body(), true)['personal_rating'] === null && $repo->findBookById($bookId)['personal_rating'] === null, 'Quick rating endpoint clears rating to unrated');
+
+        $detailSliderHtml = $router->dispatch(new Request('GET', "/books/{$bookId}"), $auth, $view)->body();
+        assertTrue(str_contains($detailSliderHtml, 'data-star-slider') && str_contains($detailSliderHtml, "data-rating-url=\"/books/{$bookId}/rating\""), 'Book detail renders interactive 5-star slider');
+
+        $editSliderHtml = $router->dispatch(new Request('GET', "/books/{$bookId}/edit"), $auth, $view)->body();
+        assertTrue(str_contains($editSliderHtml, 'data-star-slider') && str_contains($editSliderHtml, 'name="personal_rating"'), 'Edit book page renders interactive 5-star slider');
 
         // Edit metadata & remove cover
         $editRes = $router->dispatch(new Request('POST', "/books/{$bookId}/edit", [], [

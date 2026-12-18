@@ -721,6 +721,29 @@ final class BookRepository
         return true;
     }
 
+    public function updatePersonalRating(int $id, ?int $rating): bool
+    {
+        $stmt = $this->pdo->prepare('SELECT id FROM `books` WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        if ($stmt->fetchColumn() === false) {
+            return false;
+        }
+
+        $normalized = ($rating !== null && $rating >= 1 && $rating <= 5) ? $rating : null;
+        $upd = $this->pdo->prepare(
+            'UPDATE `books`
+             SET personal_rating = :rating, updated_at = :now
+             WHERE id = :id'
+        );
+        $upd->execute([
+            ':rating' => $normalized,
+            ':now' => gmdate('Y-m-d H:i:s'),
+            ':id' => $id,
+        ]);
+
+        return true;
+    }
+
     public function setPrimaryFile(int $bookId, int $fileId): bool
     {
         $file = $this->findFileById($bookId, $fileId);

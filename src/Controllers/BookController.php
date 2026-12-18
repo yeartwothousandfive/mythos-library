@@ -460,6 +460,59 @@ final class BookController
     }
 
     /**
+     * POST /books/{id}/rating — Quick update personal star rating (1..5 or null to clear).
+     *
+     * @param array<string, string> $params
+     */
+    public function updateRating(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Invalid CSRF token.'], 403)
+                : Response::redirect('/library');
+        }
+
+        $id = $this->parseId($params['id'] ?? null);
+
+        $raw = $request->post('personal_rating');
+        if ($raw === null) {
+            $json = $request->jsonBody();
+            if (array_key_exists('personal_rating', $json)) {
+                $raw = $json['personal_rating'];
+            }
+        }
+
+        $rating = null;
+        if ($raw !== null && $raw !== '' && $raw !== 0 && $raw !== '0') {
+            $rawStr = is_int($raw) ? (string) $raw : (is_string($raw) ? trim($raw) : '');
+            if (preg_match('/^[1-5]$/', $rawStr) !== 1) {
+                if ($request->expectsJson()) {
+                    return Response::json(['error' => 'Rating must be between 1 and 5 stars.'], 422);
+                }
+                Flash::set('error', 'Rating must be between 1 and 5 stars.');
+                return Response::redirect('/books/' . ($id ?? ''));
+            }
+            $rating = (int) $rawStr;
+        }
+
+        if ($id === null || !$this->books->updatePersonalRating($id, $rating)) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Book not found.'], 404)
+                : $this->notFound();
+        }
+
+        if ($request->expectsJson()) {
+            return Response::json([
+                'ok' => true,
+                'personal_rating' => $rating,
+            ]);
+        }
+
+        Flash::set('success', $rating !== null ? "Rated {$rating} / 5 stars." : 'Rating cleared.');
+        return Response::redirect('/books/' . $id);
+    }
+
+    /**
      * GET /books/{id}/cover — Authenticated private cover proxy with ETag caching.
      *
      * @param array<string, string> $params
