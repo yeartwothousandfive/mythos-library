@@ -14,6 +14,7 @@ use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\StatsController;
 use Mythos\Controllers\SystemController;
+use Mythos\Controllers\TelegramController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\BotGuard;
@@ -34,6 +35,7 @@ use Mythos\Services\BookExtractor;
 use Mythos\Services\FileValidator;
 use Mythos\Services\MetadataLookupService;
 use Mythos\Services\PreflightService;
+use Mythos\Services\TelegramBotService;
 use Mythos\Storage\LocalStorage;
 use Mythos\Storage\R2Storage;
 
@@ -1932,6 +1934,363 @@ XML;
 
         $ssDelRes = $router->dispatch(new Request('POST', "/smart-shelves/{$smartShelfId}/delete", [], ['_csrf' => $csrf7]), $auth, $view);
         assertTrue($ssDelRes->status() === 302 && $smartShelfRepo->findById($smartShelfId) === null, 'POST /smart-shelves/{id}/delete removes smart shelf cleanly');
+
+        // =====================================================================
+        // 14. Telegram Bot Ingestion & Webhook Management
+        // =====================================================================
+        echo "\n14. Telegram Bot Ingestion & Webhook Management\n";
+
+        $tgStrongKey = str_repeat('a1b2', 16);
+        $tgConfigDerived = Config::fromArray(dirname(__DIR__), [
+            'APP_ENV' => 'production',
+            'APP_URL' => 'https://mythos.example.com',
+            'APP_KEY' => $tgStrongKey,
+            'TELEGRAM_BOT_TOKEN' => '123456:TEST_SECRET_TOKEN_XYZ',
+            'TELEGRAM_ALLOWED_USER_ID' => '424242, 999001',
+        ]);
+        assertTrue($tgConfigDerived->isTelegramConfigured(), 'Config::isTelegramConfigured() succeeds with token, allowed user IDs, and derived APP_KEY secret');
+        assertTrue($tgConfigDerived->telegramAllowedUserIds() === [424242, 999001], 'Config parses comma-separated TELEGRAM_ALLOWED_USER_ID values');
+        assertTrue($tgConfigDerived->isTelegramAllowedUser(424242) && !$tgConfigDerived->isTelegramAllowedUser(111111), 'Config::isTelegramAllowedUser() enforces allowlist');
+        assertTrue(strlen($tgConfigDerived->telegramWebhookSecret()) === 64 && !$tgConfigDerived->hasCustomTelegramWebhookSecret(), 'Config derives deterministic 64-char webhook secret from APP_KEY when custom secret omitted');
+
+        $tgConfigDisabled = Config::fromArray(dirname(__DIR__), [
+            'APP_ENV' => 'production',
+            'APP_URL' => 'https://mythos.example.com',
+            'APP_KEY' => $tgStrongKey,
+        ]);
+        assertTrue(!$tgConfigDisabled->isTelegramConfigured(), 'Config::isTelegramConfigured() is false when TELEGRAM_BOT_TOKEN is omitted');
+
+        // BotGuard allows POST /webhook/telegram even without User-Agent, while still blocking GET /webhook/telegram
+        assertTrue(
+            !BotGuard::shouldBlock(new Request('POST', '/webhook/telegram', [], [], [])),
+            'BotGuard allows POST /webhook/telegram without User-Agent (Telegram webhook compatibility)'
+        );
+        assertTrue(
+            BotGuard::shouldBlock(new Request('GET', '/webhook/telegram', [], [], [])),
+            'BotGuard still blocks GET /webhook/telegram with empty User-Agent'
+        );
+
+        // Token redaction & file_path safety
+        assertTrue(
+            TelegramBotService::maskToken('Error calling /bot123456:TEST_SECRET_TOKEN_XYZ/getMe', '123456:TEST_SECRET_TOKEN_XYZ') === 'Error calling /bot[REDACTED_BOT_TOKEN]/getMe',
+            'TelegramBotService::maskToken() scrubs bot tokens from error strings'
+        );
+        assertTrue(
+            TelegramBotService::isSafeTelegramFilePath('documents/file_42.epub')
+            && !TelegramBotService::isSafeTelegramFilePath('../etc/passwd')
+            && !TelegramBotService::isSafeTelegramFilePath('https://evil.example/a.epub'),
+            'TelegramBotService::isSafeTelegramFilePath() rejects traversal and external URLs'
+        );
+
+        // Caption directive parser
+        $parsedCap = TelegramController::parseCaptionDirectives('Great novel #scifi #space_opera status:reading #SCIFI');
+        assertTrue(
+            $parsedCap['reading_status'] === 'reading'
+            && $parsedCap['tags'] === ['scifi', 'space opera'],
+            'TelegramController::parseCaptionDirectives() extracts deduplicated #tags and status:reading'
+        );
+
+        // Build mock Telegram API & downloader backed by a real sample EPUB
+        $tgEpubPath = $tmpDir . '/telegram_earthsea.epub';
+        createSampleEpub($tgEpubPath);
+        $tgEpubBytes = (string) file_get_contents($tgEpubPath);
+
+        $tgApiCalls = [];
+        $tgMockDownloadPayload = $tgEpubBytes;
+        $tgService = new TelegramBotService(
+            $tgConfigDerived->telegramBotToken(),
+            static function (string $method, array $params) use (&$tgApiCalls, &$tgMockDownloadPayload): array {
+                $tgApiCalls[] = ['method' => $method, 'params' => $params];
+                return match ($method) {
+                    'getFile' => [
+                        'status' => 200,
+                        'body' => (string) json_encode([
+                            'ok' => true,
+                            'result' => [
+                                'file_id' => $params['file_id'] ?? 'f1',
+                                'file_path' => 'documents/earthsea.epub',
+                                'file_size' => strlen($tgMockDownloadPayload),
+                            ],
+                        ]),
+                    ],
+                    'getMe' => [
+                        'status' => 200,
+                        'body' => (string) json_encode([
+                            'ok' => true,
+                            'result' => ['id' => 777, 'username' => 'mythos_test_bot', 'first_name' => 'Mythos Bot'],
+                        ]),
+                    ],
+                    'getWebhookInfo' => [
+                        'status' => 200,
+                        'body' => (string) json_encode([
+                            'ok' => true,
+                            'result' => [
+                                'url' => 'https://mythos.example.com/webhook/telegram',
+                                'pending_update_count' => 0,
+                            ],
+                        ]),
+                    ],
+                    default => [
+                        'status' => 200,
+                        'body' => (string) json_encode(['ok' => true, 'result' => true]),
+                    ],
+                };
+            },
+            static function (string $filePath, string $destPath, int $maxBytes) use (&$tgMockDownloadPayload): int {
+                if (strlen($tgMockDownloadPayload) > $maxBytes) {
+                    throw new RuntimeException('Downloaded file exceeded maximum allowed size.');
+                }
+                file_put_contents($destPath, $tgMockDownloadPayload);
+                return strlen($tgMockDownloadPayload);
+            }
+        );
+
+        $tgStorage = new LocalStorage($tmpDir . '/tg_storage', $tgStrongKey);
+        $tgControllerDisabled = new TelegramController($tgConfigDisabled, $repo, $tgStorage, new TelegramBotService(''));
+        $tgController = new TelegramController($tgConfigDerived, $repo, $tgStorage, $tgService);
+        $tgSecret = $tgConfigDerived->telegramWebhookSecret();
+
+        // Disabled bot returns 404
+        $tgRes404 = $tgControllerDisabled->webhook(new Request('POST', '/webhook/telegram', [], [], [], '127.0.0.1', true, '{}'));
+        assertTrue($tgRes404->status() === 404, 'POST /webhook/telegram returns 404 when Telegram bot is not configured');
+
+        // Missing or wrong secret returns 403
+        $tgRes403 = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => 'wrong'], '127.0.0.1', true, '{}'));
+        assertTrue($tgRes403->status() === 403, 'POST /webhook/telegram returns 403 on wrong secret header');
+
+        // Unauthorized user is silently ignored (200, zero outgoing messages)
+        $tgApiCalls = [];
+        $tgUnauthPayload = (string) json_encode([
+            'update_id' => 1001,
+            'message' => [
+                'message_id' => 10,
+                'from' => ['id' => 888888],
+                'chat' => ['id' => 888888, 'type' => 'private'],
+                'text' => '/status',
+            ],
+        ]);
+        $tgUnauthRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgUnauthPayload));
+        assertTrue(
+            $tgUnauthRes->status() === 200 && $tgApiCalls === [],
+            'POST /webhook/telegram silently ignores unauthorized Telegram user IDs without sending replies'
+        );
+
+        // Group chat from allowlisted user is also ignored
+        $tgApiCalls = [];
+        $tgGroupPayload = (string) json_encode([
+            'update_id' => 1002,
+            'message' => [
+                'message_id' => 11,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => -10012345, 'type' => 'group'],
+                'text' => '/status',
+            ],
+        ]);
+        $tgGroupRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgGroupPayload));
+        assertTrue(
+            $tgGroupRes->status() === 200 && $tgApiCalls === [],
+            'POST /webhook/telegram ignores group chats even from allowlisted users'
+        );
+
+        // Forwarded EPUB with caption #fantasy #earthsea_cycle status:reading imports book, cover, tags & replies
+        $tgApiCalls = [];
+        $tgBooksBefore = $repo->countBooks();
+        $tgImportPayload = (string) json_encode([
+            'update_id' => 1003,
+            'message' => [
+                'message_id' => 20,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => 424242, 'type' => 'private'],
+                'caption' => '#fantasy #earthsea_cycle status:reading',
+                'document' => [
+                    'file_id' => 'BQACAgIAAxkBA_earthsea',
+                    'file_name' => 'A Wizard of Earthsea.epub',
+                    'mime_type' => 'application/epub+zip',
+                    'file_size' => strlen($tgEpubBytes),
+                ],
+            ],
+        ]);
+        $tgImportRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgImportPayload));
+        $tgImportJson = json_decode($tgImportRes->body(), true);
+        $tgSentMessages = array_values(array_filter($tgApiCalls, static fn (array $c): bool => $c['method'] === 'sendMessage'));
+        $tgLastReply = (string) ($tgSentMessages[0]['params']['text'] ?? '');
+        $tgMatchedBooks = $repo->queryBooks(['q' => 'A Wizard of Earthsea'], 'date_added_desc');
+        $tgImportedBook = $tgMatchedBooks !== [] ? $repo->findBookById((int) $tgMatchedBooks[0]['id']) : null;
+
+        assertTrue(
+            $tgImportRes->status() === 200
+            && ($tgImportJson['action'] ?? '') === 'imported'
+            && $repo->countBooks() === $tgBooksBefore + 1
+            && $tgImportedBook !== null
+            && $tgImportedBook['title'] === 'A Wizard of Earthsea'
+            && in_array('Ursula K. Le Guin', $tgImportedBook['authors'] ?? [], true)
+            && !empty($tgImportedBook['cover_storage_key'])
+            && $tgImportedBook['reading_status'] === 'reading'
+            && in_array('earthsea cycle', $tgImportedBook['tags'] ?? [], true)
+            && str_contains($tgLastReply, 'Added to Mythos Library')
+            && str_contains($tgLastReply, 'https://mythos.example.com/books/' . $tgImportedBook['id']),
+            'Forwarded EPUB imports book, author, embedded cover, caption tags/status, and replies with links'
+        );
+
+        // Re-forwarding the same EPUB (or Telegram retry) detects duplicate BEFORE uploading to R2
+        $tgApiCalls = [];
+        $tgStorageCountBeforeDup = count($tgStorage->listObjects(''));
+        $tgDupRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgImportPayload));
+        $tgDupJson = json_decode($tgDupRes->body(), true);
+        $tgDupReplies = array_values(array_filter($tgApiCalls, static fn (array $c): bool => $c['method'] === 'sendMessage'));
+        assertTrue(
+            $tgDupRes->status() === 200
+            && ($tgDupJson['action'] ?? '') === 'duplicate'
+            && $repo->countBooks() === $tgBooksBefore + 1
+            && count($tgStorage->listObjects('')) === $tgStorageCountBeforeDup
+            && str_contains((string) ($tgDupReplies[0]['params']['text'] ?? ''), 'Already in your library'),
+            'Duplicate EPUB forward/retry is caught by SHA-256 without creating duplicate DB rows or storage objects'
+        );
+
+        // Oversized (>20 MB) file is rejected cleanly with link to /manage before calling getFile
+        $tgApiCalls = [];
+        $tgBigPayload = (string) json_encode([
+            'update_id' => 1004,
+            'message' => [
+                'message_id' => 21,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => 424242, 'type' => 'private'],
+                'document' => [
+                    'file_id' => 'BQACAgIAAxkBA_huge',
+                    'file_name' => 'Huge Manga Omnibus.cbz',
+                    'file_size' => 25 * 1024 * 1024,
+                ],
+            ],
+        ]);
+        $tgBigRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgBigPayload));
+        $tgBigJson = json_decode($tgBigRes->body(), true);
+        $tgBigGetFileCalls = array_filter($tgApiCalls, static fn (array $c): bool => $c['method'] === 'getFile');
+        assertTrue(
+            $tgBigRes->status() === 200
+            && ($tgBigJson['action'] ?? '') === 'exceeds_telegram_limit'
+            && count($tgBigGetFileCalls) === 0
+            && str_contains((string) ($tgApiCalls[0]['params']['text'] ?? ''), 'https://mythos.example.com/manage'),
+            'File exceeding Telegram 20 MB Bot API limit is rejected before download with web upload link'
+        );
+
+        // Unsupported file extension is rejected cleanly
+        $tgApiCalls = [];
+        $tgBadExtPayload = (string) json_encode([
+            'update_id' => 1005,
+            'message' => [
+                'message_id' => 22,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => 424242, 'type' => 'private'],
+                'document' => [
+                    'file_id' => 'BQACAgIAAxkBA_exe',
+                    'file_name' => 'not-a-book.exe',
+                    'file_size' => 1234,
+                ],
+            ],
+        ]);
+        $tgBadExtRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgBadExtPayload));
+        assertTrue(
+            $tgBadExtRes->status() === 200
+            && (json_decode($tgBadExtRes->body(), true)['action'] ?? '') === 'unsupported_format'
+            && str_contains((string) ($tgApiCalls[0]['params']['text'] ?? ''), 'Unsupported file format'),
+            'Unsupported file extension is rejected cleanly with supported format list'
+        );
+
+        // Spoofed .epub (invalid magic bytes) is rejected cleanly without saving
+        $tgApiCalls = [];
+        $tgMockDownloadPayload = 'THIS_IS_NOT_A_ZIP_EPUB_FILE';
+        $tgSpoofPayload = (string) json_encode([
+            'update_id' => 1006,
+            'message' => [
+                'message_id' => 23,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => 424242, 'type' => 'private'],
+                'document' => [
+                    'file_id' => 'BQACAgIAAxkBA_spoof',
+                    'file_name' => 'spoofed.epub',
+                    'file_size' => strlen($tgMockDownloadPayload),
+                ],
+            ],
+        ]);
+        $tgSpoofRes = $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgSpoofPayload));
+        $tgSpoofReplies = array_values(array_filter($tgApiCalls, static fn (array $c): bool => $c['method'] === 'sendMessage'));
+        assertTrue(
+            $tgSpoofRes->status() === 200
+            && (json_decode($tgSpoofRes->body(), true)['action'] ?? '') === 'invalid_magic_bytes'
+            && $repo->countBooks() === $tgBooksBefore + 1
+            && str_contains((string) ($tgSpoofReplies[0]['params']['text'] ?? ''), 'File validation failed'),
+            'Spoofed .epub with invalid magic bytes is rejected before storing'
+        );
+
+        // /status, /search, and /help commands
+        $tgApiCalls = [];
+        $tgStatusPayload = (string) json_encode([
+            'update_id' => 1007,
+            'message' => [
+                'message_id' => 24,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => 424242, 'type' => 'private'],
+                'text' => '/status',
+            ],
+        ]);
+        $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgStatusPayload));
+        assertTrue(
+            str_contains((string) ($tgApiCalls[0]['params']['text'] ?? ''), 'Mythos Library Status')
+            && str_contains((string) ($tgApiCalls[0]['params']['text'] ?? ''), 'Storage:'),
+            '/status command replies with library book count and storage usage'
+        );
+
+        $tgApiCalls = [];
+        $tgSearchPayload = (string) json_encode([
+            'update_id' => 1008,
+            'message' => [
+                'message_id' => 25,
+                'from' => ['id' => 424242],
+                'chat' => ['id' => 424242, 'type' => 'private'],
+                'text' => '/search Earthsea',
+            ],
+        ]);
+        $tgController->webhook(new Request('POST', '/webhook/telegram', [], [], ['x-telegram-bot-api-secret-token' => $tgSecret], '127.0.0.1', true, $tgSearchPayload));
+        assertTrue(
+            str_contains((string) ($tgApiCalls[0]['params']['text'] ?? ''), 'A Wizard of Earthsea')
+            && str_contains((string) ($tgApiCalls[0]['params']['text'] ?? ''), 'Ursula K. Le Guin'),
+            '/search command returns matching library books with authors and links'
+        );
+
+        // System UI Telegram panel & webhook register/status actions
+        $sysTgController = new SystemController($tgConfigDerived, $pdo, $auth, $repo, $tgStorage, $view, null, null, $tgService);
+        $sysTgPage = $sysTgController->index(new Request('GET', '/system'));
+        assertTrue(
+            $sysTgPage->status() === 200
+            && str_contains($sysTgPage->body(), 'id="telegram-bot-panel"')
+            && str_contains($sysTgPage->body(), 'https://mythos.example.com/webhook/telegram')
+            && !str_contains($sysTgPage->body(), ' style="'),
+            'GET /system renders Telegram Bot Ingestion panel with zero inline styles'
+        );
+
+        $tgApiCalls = [];
+        $regRes = $sysTgController->telegramRegisterWebhook(new Request('POST', '/system/telegram/register', [], ['_csrf' => $csrf7]));
+        $regMethods = array_column($tgApiCalls, 'method');
+        assertTrue(
+            $regRes->status() === 302
+            && in_array('setWebhook', $regMethods, true)
+            && in_array('setMyCommands', $regMethods, true),
+            'POST /system/telegram/register registers webhook and syncs bot commands'
+        );
+
+        $tgApiCalls = [];
+        $statusUiRes = $sysTgController->telegramStatus(new Request('POST', '/system/telegram/status', [], ['_csrf' => $csrf7]));
+        assertTrue(
+            $statusUiRes->status() === 200
+            && str_contains($statusUiRes->body(), '@mythos_test_bot')
+            && str_contains($statusUiRes->body(), '(Matches)'),
+            'POST /system/telegram/status renders live Telegram bot identity and matching webhook URL'
+        );
+
+        // Clean up imported Telegram test book
+        if ($tgImportedBook !== null) {
+            $repo->deleteBook((int) $tgImportedBook['id']);
+        }
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }

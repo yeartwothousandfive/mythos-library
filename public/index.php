@@ -13,6 +13,7 @@ use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\StatsController;
 use Mythos\Controllers\SystemController;
+use Mythos\Controllers\TelegramController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\BotGuard;
@@ -28,6 +29,7 @@ use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Repositories\SmartShelfRepository;
 use Mythos\Repositories\StatsRepository;
+use Mythos\Services\TelegramBotService;
 use Mythos\Storage\StorageFactory;
 
 $rootDir = dirname(__DIR__);
@@ -64,7 +66,12 @@ try {
     $pdo = Database::connect($config);
     $rateLimiter = new RateLimiter($pdo, $config->appKey());
     $auth = new Auth($config, $pdo, $rateLimiter);
-    $auth->startSession($request->isHttps());
+
+    // Avoid creating stray browser session rows in DB for stateless Telegram webhook deliveries
+    $isTelegramWebhook = $request->method() === 'POST' && $request->path() === '/webhook/telegram';
+    if (!$isTelegramWebhook) {
+        $auth->startSession($request->isHttps());
+    }
 
     $storage = StorageFactory::create($config);
     $bookRepository = new BookRepository($pdo);
@@ -73,6 +80,7 @@ try {
     $smartShelfRepository = new SmartShelfRepository($pdo);
     $annotationRepository = new AnnotationRepository($pdo);
     $statsRepository = new StatsRepository($pdo);
+    $telegramService = new TelegramBotService($config->telegramBotToken());
 
     $authController = new AuthController($config, $auth, $view);
     $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository, $smartShelfRepository);
@@ -82,7 +90,8 @@ try {
     $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository, $smartShelfRepository);
     $annotationController = new AnnotationController($config, $bookRepository, $annotationRepository, $view);
     $statsController = new StatsController($config, $bookRepository, $statsRepository, $view);
-    $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view);
+    $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view, null, null, $telegramService);
+    $telegramController = new TelegramController($config, $bookRepository, $storage, $telegramService);
 
     $router = new Router();
 
@@ -92,6 +101,7 @@ try {
     $router->post('/logout', [$authController, 'logout'], requireAuth: false);
     $router->post('/lock', [$authController, 'lockBeacon'], requireAuth: false);
     $router->get('/health', [$libraryController, 'health'], requireAuth: false);
+    $router->post('/webhook/telegram', [$telegramController, 'webhook'], requireAuth: false);
 
     // Private authenticated routes (server-enforced)
     $router->post('/heartbeat', [$authController, 'heartbeat'], requireAuth: true);
@@ -200,6 +210,9 @@ try {
     $router->post('/system/storage/audit', [$systemController, 'auditStorage'], requireAuth: true);
     $router->post('/system/storage/prune', [$systemController, 'pruneOrphans'], requireAuth: true);
     $router->post('/system/sessions/prune', [$systemController, 'pruneSessions'], requireAuth: true);
+    $router->post('/system/telegram/status', [$systemController, 'telegramStatus'], requireAuth: true);
+    $router->post('/system/telegram/register', [$systemController, 'telegramRegisterWebhook'], requireAuth: true);
+    $router->post('/system/telegram/remove', [$systemController, 'telegramRemoveWebhook'], requireAuth: true);
 
     $response = $router->dispatch($request, $auth, $view);
     $response->send();

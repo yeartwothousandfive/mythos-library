@@ -169,6 +169,11 @@ final class BotGuard
             return null;
         }
 
+        // Allow Telegram Bot API webhook POSTs (Telegram often omits User-Agent; controller enforces secret token)
+        if ($path === '/webhook/telegram' && $request->method() === 'POST') {
+            return null;
+        }
+
         // 1. Block known scanner / exploit probe paths immediately
         if (self::isBlockedProbePath($path)) {
             return 'probe_path';

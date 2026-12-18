@@ -306,6 +306,80 @@ final class Config
         return 5 * 1024 * 1024; // 5 MB max for cover images
     }
 
+    public function telegramBotToken(): string
+    {
+        return trim($this->get('TELEGRAM_BOT_TOKEN', ''), " \t\n\r\0\x0B\"'");
+    }
+
+    /**
+     * Parses TELEGRAM_ALLOWED_USER_ID (or TELEGRAM_ALLOWED_USER_IDS) into positive integer Telegram user IDs.
+     *
+     * @return list<int>
+     */
+    public function telegramAllowedUserIds(): array
+    {
+        $raw = trim($this->get('TELEGRAM_ALLOWED_USER_ID', ''));
+        if ($raw === '') {
+            $raw = trim($this->get('TELEGRAM_ALLOWED_USER_IDS', ''));
+        }
+        if ($raw === '') {
+            return [];
+        }
+
+        $ids = [];
+        foreach (preg_split('/[\s,;]+/', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $part) {
+            $clean = trim($part, " \t\n\r\0\x0B\"'");
+            if ($clean !== '' && ctype_digit($clean)) {
+                $id = (int) $clean;
+                if ($id > 0 && !in_array($id, $ids, true)) {
+                    $ids[] = $id;
+                }
+            }
+        }
+        return $ids;
+    }
+
+    public function isTelegramAllowedUser(int $userId): bool
+    {
+        return $userId > 0 && in_array($userId, $this->telegramAllowedUserIds(), true);
+    }
+
+    public function hasCustomTelegramWebhookSecret(): bool
+    {
+        $raw = trim($this->get('TELEGRAM_WEBHOOK_SECRET', ''), " \t\n\r\0\x0B\"'");
+        return $raw !== '';
+    }
+
+    /**
+     * Returns the Telegram webhook secret token (1-256 chars, [A-Za-z0-9_-]).
+     * Uses TELEGRAM_WEBHOOK_SECRET when set, or deterministically derives a strong 64-char hex secret from APP_KEY.
+     */
+    public function telegramWebhookSecret(): string
+    {
+        $raw = trim($this->get('TELEGRAM_WEBHOOK_SECRET', ''), " \t\n\r\0\x0B\"'");
+        if ($raw !== '') {
+            return preg_match('/^[A-Za-z0-9_-]{1,256}$/', $raw) === 1 ? $raw : '';
+        }
+
+        if ($this->isStrongAppKey()) {
+            return hash_hmac('sha256', 'mythos-telegram-webhook-v1', $this->appKey());
+        }
+
+        return '';
+    }
+
+    public function isTelegramConfigured(): bool
+    {
+        return $this->telegramBotToken() !== ''
+            && $this->telegramAllowedUserIds() !== []
+            && $this->telegramWebhookSecret() !== '';
+    }
+
+    public function telegramWebhookUrl(): string
+    {
+        return $this->appUrl() . '/webhook/telegram';
+    }
+
     /**
      * @return array<string, string>
      */

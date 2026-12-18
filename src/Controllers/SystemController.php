@@ -15,6 +15,7 @@ use Mythos\Repositories\BookRepository;
 use Mythos\Services\BackupService;
 use Mythos\Services\FileValidator;
 use Mythos\Services\PreflightService;
+use Mythos\Services\TelegramBotService;
 use Mythos\Storage\StorageInterface;
 use PDO;
 use Throwable;
@@ -34,6 +35,7 @@ final class SystemController
     private StorageInterface $storage;
     private BackupService $backup;
     private PreflightService $preflight;
+    private TelegramBotService $telegram;
     private View $view;
 
     public function __construct(
@@ -44,7 +46,8 @@ final class SystemController
         StorageInterface $storage,
         View $view,
         ?BackupService $backup = null,
-        ?PreflightService $preflight = null
+        ?PreflightService $preflight = null,
+        ?TelegramBotService $telegram = null
     ) {
         $this->config = $config;
         $this->pdo = $pdo;
@@ -54,6 +57,7 @@ final class SystemController
         $this->view = $view;
         $this->backup = $backup ?? new BackupService();
         $this->preflight = $preflight ?? new PreflightService();
+        $this->telegram = $telegram ?? new TelegramBotService($config->telegramBotToken());
     }
 
     /**
@@ -278,14 +282,132 @@ final class SystemController
     }
 
     /**
+     * POST /system/telegram/status — Queries Telegram getMe + getWebhookInfo for live diagnostics.
+     */
+    public function telegramStatus(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        if (!$this->config->isTelegramConfigured()) {
+            return $this->renderSystemPage(
+                $request,
+                telegramError: 'Telegram Bot is not fully configured yet. Set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID in your environment.'
+            );
+        }
+
+        try {
+            $me = $this->telegram->getMe();
+            $webhook = $this->telegram->getWebhookInfo();
+            $expectedUrl = $this->config->telegramWebhookUrl();
+            $liveUrl = trim((string) ($webhook['url'] ?? ''));
+
+            $report = [
+                'ok' => $liveUrl !== '' && $liveUrl === $expectedUrl && empty($webhook['last_error_message']),
+                'bot_username' => isset($me['username']) ? '@' . (string) $me['username'] : 'Unknown',
+                'bot_name' => (string) ($me['first_name'] ?? 'Mythos Bot'),
+                'webhook_url' => $liveUrl,
+                'expected_url' => $expectedUrl,
+                'url_matches' => $liveUrl !== '' && $liveUrl === $expectedUrl,
+                'pending_update_count' => (int) ($webhook['pending_update_count'] ?? 0),
+                'last_error_message' => isset($webhook['last_error_message']) && is_string($webhook['last_error_message'])
+                    ? $webhook['last_error_message']
+                    : null,
+            ];
+
+            return $this->renderSystemPage($request, telegramReport: $report);
+        } catch (Throwable $e) {
+            $safeErr = TelegramBotService::maskToken($e->getMessage(), $this->config->telegramBotToken());
+            error_log('[Mythos Telegram Status] ' . $safeErr);
+            return $this->renderSystemPage($request, telegramError: 'Could not query Telegram Bot API: ' . $safeErr);
+        }
+    }
+
+    /**
+     * POST /system/telegram/register — Registers the HTTPS webhook and bot commands with Telegram.
+     */
+    public function telegramRegisterWebhook(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        if (!$this->config->isTelegramConfigured()) {
+            Flash::set('error', 'Set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID before registering the webhook.');
+            return Response::redirect('/system');
+        }
+
+        $webhookUrl = $this->config->telegramWebhookUrl();
+        $secret = $this->config->telegramWebhookSecret();
+
+        try {
+            $this->telegram->setWebhook($webhookUrl, $secret);
+            $commandsOk = false;
+            try {
+                $commandsOk = $this->telegram->setMyCommands();
+            } catch (Throwable) {
+                // Non-fatal: webhook registration succeeded
+            }
+
+            Flash::set(
+                'success',
+                sprintf(
+                    'Telegram webhook registered at %s%s. Forward any EPUB/PDF to your bot to import it!',
+                    $webhookUrl,
+                    $commandsOk ? ' (bot commands synced)' : ''
+                )
+            );
+        } catch (Throwable $e) {
+            $safeErr = TelegramBotService::maskToken($e->getMessage(), $this->config->telegramBotToken());
+            error_log('[Mythos Telegram Register] ' . $safeErr);
+            Flash::set('error', 'Failed to register Telegram webhook: ' . $safeErr);
+        }
+
+        return Response::redirect('/system');
+    }
+
+    /**
+     * POST /system/telegram/remove — Deletes the registered webhook from Telegram.
+     */
+    public function telegramRemoveWebhook(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        if ($this->config->telegramBotToken() === '') {
+            Flash::set('error', 'TELEGRAM_BOT_TOKEN is not configured.');
+            return Response::redirect('/system');
+        }
+
+        try {
+            $this->telegram->deleteWebhook(false);
+            Flash::set('success', 'Telegram webhook removed. Your bot will stop sending updates to Mythos Library.');
+        } catch (Throwable $e) {
+            $safeErr = TelegramBotService::maskToken($e->getMessage(), $this->config->telegramBotToken());
+            error_log('[Mythos Telegram Remove] ' . $safeErr);
+            Flash::set('error', 'Failed to remove Telegram webhook: ' . $safeErr);
+        }
+
+        return Response::redirect('/system');
+    }
+
+    /**
      * @param array<string, mixed>|null $verifyReport
      * @param array<string, mixed>|null $auditReport
+     * @param array<string, mixed>|null $telegramReport
      */
     private function renderSystemPage(
         Request $request,
         ?array $verifyReport = null,
         ?array $auditReport = null,
-        ?string $auditError = null
+        ?string $auditError = null,
+        ?array $telegramReport = null,
+        ?string $telegramError = null
     ): Response {
         $preflight = $this->preflight->run(
             $this->config,
@@ -324,6 +446,13 @@ final class SystemController
             'verifyReport' => $verifyReport,
             'auditReport' => $auditReport,
             'auditError' => $auditError,
+            'telegramConfigured' => $this->config->isTelegramConfigured(),
+            'telegramHasToken' => $this->config->telegramBotToken() !== '',
+            'telegramAllowedCount' => count($this->config->telegramAllowedUserIds()),
+            'telegramHasCustomSecret' => $this->config->hasCustomTelegramWebhookSecret(),
+            'telegramWebhookUrl' => $this->config->telegramWebhookUrl(),
+            'telegramReport' => $telegramReport,
+            'telegramError' => $telegramError,
         ], 'layouts/base');
 
         return Response::html($html);

@@ -56,3 +56,11 @@ services:
         value: "10200547328"
       - key: MAX_UPLOAD_MB
         value: "200"
+
+      # Optional: Private Telegram Bot Ingestion (forward EPUB/PDF/etc. up to 20 MB to library)
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ALLOWED_USER_ID
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false

@@ -138,6 +138,19 @@ php bin/preflight.php
 
 ---
 
+## Optional: Telegram Bot Ingestion
+
+Forward ebook files (`EPUB`, `PDF`, `CBZ`, `CBR`, `MOBI`, `TXT` — up to Telegram's 20 MB Bot API limit) directly to your private Telegram bot to extract metadata & covers and upload them to Mythos Library automatically.
+
+1. Create a bot with `@BotFather` in Telegram and copy the token into `TELEGRAM_BOT_TOKEN`.
+2. Get your numeric Telegram user ID (e.g. via `@userinfobot`) and set `TELEGRAM_ALLOWED_USER_ID` (messages from anyone else or group chats are ignored).
+3. *(Optional)* Set `TELEGRAM_WEBHOOK_SECRET`, or leave it blank to auto-derive a strong secret from `APP_KEY`.
+4. Open **System & Backup** (`/system`) in Mythos Library and click **Register Webhook** (or run `php bin/telegram-webhook.php register`).
+
+Captions support `#tags` (e.g. `#scifi #space_opera`) and `status:reading` / `status:finished`. Built-in commands: `/status`, `/search <query>`, and `/help`.
+
+---
+
 ## Third-Party Libraries
 
 Mythos Library self-hosts the following open-source reader engines in `public/assets/vendor/`:

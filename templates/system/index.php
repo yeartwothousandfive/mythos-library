@@ -13,6 +13,21 @@ use Mythos\Services\FileValidator;
 /** @var array<string, mixed>|null $verifyReport */
 /** @var array<string, mixed>|null $auditReport */
 /** @var string|null $auditError */
+/** @var bool $telegramConfigured */
+/** @var bool $telegramHasToken */
+/** @var int $telegramAllowedCount */
+/** @var bool $telegramHasCustomSecret */
+/** @var string $telegramWebhookUrl */
+/** @var array<string, mixed>|null $telegramReport */
+/** @var string|null $telegramError */
+
+$telegramConfigured = !empty($telegramConfigured);
+$telegramHasToken = !empty($telegramHasToken);
+$telegramAllowedCount = (int) ($telegramAllowedCount ?? 0);
+$telegramHasCustomSecret = !empty($telegramHasCustomSecret);
+$telegramWebhookUrl = (string) ($telegramWebhookUrl ?? '');
+$telegramReport = is_array($telegramReport ?? null) ? $telegramReport : null;
+$telegramError = is_string($telegramError ?? null) ? $telegramError : null;
 
 $summary = $preflight['summary'] ?? [];
 $checks = $preflight['checks'] ?? [];
@@ -370,6 +385,111 @@ $overallClass = match ($overall) {
         </div>
     <?php else: ?>
         <p class="muted-text">Click <strong>Run Storage Audit</strong> to compare database references with live storage objects.</p>
+    <?php endif; ?>
+</section>
+
+<!-- Telegram Bot Ingestion (Forward Books to Library) -->
+<section class="card system-panel" id="telegram-bot-panel" aria-labelledby="telegram-bot-heading">
+    <div class="system-panel-head">
+        <div>
+            <h2 id="telegram-bot-heading" class="section-heading">Telegram Bot Ingestion</h2>
+            <p class="muted-text">
+                Forward ebook files (<strong>EPUB, PDF, CBZ, CBR, MOBI, TXT</strong> &mdash; up to 20 MB) to your private Telegram bot
+                to extract metadata &amp; covers and upload them straight into Mythos Library.
+            </p>
+        </div>
+        <div class="page-head-actions">
+            <span class="status-pill <?= $telegramConfigured ? 'status-pill-pass' : 'status-pill-warn' ?>">
+                <?= $telegramConfigured ? 'Configured' : 'Not Configured' ?>
+            </span>
+            <form method="post" action="/system/telegram/status" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                <button type="submit" class="btn btn-outline btn-sm"<?= !$telegramConfigured ? ' disabled' : '' ?>>
+                    <?= Icons::svg('refresh', 'icon icon-sm') ?>
+                    <span>Check Bot Status</span>
+                </button>
+            </form>
+            <form method="post" action="/system/telegram/register" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                <button type="submit" class="btn btn-primary btn-sm"<?= !$telegramConfigured ? ' disabled' : '' ?>>
+                    <?= Icons::svg('send', 'icon icon-sm') ?>
+                    <span>Register Webhook</span>
+                </button>
+            </form>
+            <form method="post" action="/system/telegram/remove" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                <button type="submit" class="btn btn-ghost btn-sm"<?= !$telegramHasToken ? ' disabled' : '' ?>>
+                    <?= Icons::svg('x', 'icon icon-sm') ?>
+                    <span>Remove Webhook</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <dl class="system-kv-grid">
+        <div>
+            <dt>Bot Token</dt>
+            <dd><?= $telegramHasToken ? 'Configured (hidden)' : 'Missing TELEGRAM_BOT_TOKEN' ?></dd>
+        </div>
+        <div>
+            <dt>Allowed Telegram Users</dt>
+            <dd><?= $telegramAllowedCount > 0 ? $e((string) $telegramAllowedCount) . ' allowlisted ID(s)' : 'Missing TELEGRAM_ALLOWED_USER_ID' ?></dd>
+        </div>
+        <div>
+            <dt>Webhook Secret</dt>
+            <dd><?= $telegramHasCustomSecret ? 'Custom TELEGRAM_WEBHOOK_SECRET' : 'Auto-derived from APP_KEY' ?></dd>
+        </div>
+        <div>
+            <dt>Webhook Endpoint</dt>
+            <dd><code><?= $e($telegramWebhookUrl) ?></code></dd>
+        </div>
+    </dl>
+
+    <?php if ($telegramError !== null): ?>
+        <div class="alert alert-error mt-1"><?= $e($telegramError) ?></div>
+    <?php elseif (is_array($telegramReport)): ?>
+        <div class="system-report mt-1 <?= !empty($telegramReport['ok']) ? 'system-report-pass' : 'system-report-fail' ?>">
+            <dl class="system-kv-grid">
+                <div>
+                    <dt>Bot Identity</dt>
+                    <dd>
+                        <strong><?= $e((string) ($telegramReport['bot_username'] ?? 'Unknown')) ?></strong>
+                        (<?= $e((string) ($telegramReport['bot_name'] ?? '')) ?>)
+                    </dd>
+                </div>
+                <div>
+                    <dt>Registered Webhook</dt>
+                    <dd>
+                        <?php if (!empty($telegramReport['webhook_url'])): ?>
+                            <code><?= $e((string) $telegramReport['webhook_url']) ?></code>
+                            <?= !empty($telegramReport['url_matches']) ? '(Matches)' : '(Mismatch — click Register Webhook)' ?>
+                        <?php else: ?>
+                            Not registered yet &mdash; click <strong>Register Webhook</strong>
+                        <?php endif; ?>
+                    </dd>
+                </div>
+                <div>
+                    <dt>Pending Updates</dt>
+                    <dd><?= $e((string) ($telegramReport['pending_update_count'] ?? 0)) ?></dd>
+                </div>
+                <div>
+                    <dt>Last Telegram Error</dt>
+                    <dd><?= !empty($telegramReport['last_error_message']) ? $e((string) $telegramReport['last_error_message']) : 'None' ?></dd>
+                </div>
+            </dl>
+        </div>
+    <?php elseif (!$telegramConfigured): ?>
+        <p class="muted-text mt-1">
+            To enable: (1) create a bot with <code>@BotFather</code> for <code>TELEGRAM_BOT_TOKEN</code>,
+            (2) get your numeric user ID (e.g. via <code>@userinfobot</code>) for <code>TELEGRAM_ALLOWED_USER_ID</code>,
+            (3) add both env vars on Render, then click <strong>Register Webhook</strong> above.
+        </p>
+    <?php else: ?>
+        <p class="muted-text mt-1">
+            Click <strong>Register Webhook</strong> once after deploying to connect Telegram to this server, or
+            <strong>Check Bot Status</strong> to verify the active webhook. Optional captions support
+            <code>#tags</code> and <code>status:reading</code>.
+        </p>
     <?php endif; ?>
 </section>
 
