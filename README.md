@@ -6,6 +6,20 @@
 
 A self-hosted, open-source, **6-digit PIN-protected** personal digital library for reading, organizing, searching, and annotating ebooks and comics across desktop and mobile devices — engineered with zero runtime PHP dependencies and designed to run comfortably on free-tier cloud infrastructure.
 
+## Preview
+
+### Mobile PWA Shell & Walkthrough
+
+| Walkthrough (PIN Lock → Shelf → Collections → Reader) | Mobile Shelf (Dark) | Mobile Shelf (Light) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/demo-walkthrough.gif" alt="Mythos Library Mobile PWA Walkthrough" width="240" /> | <img src="docs/screenshots/mobile-library-dark.png" alt="Mobile Library Shelf in Dark Theme" width="240" /> | <img src="docs/screenshots/mobile-library-light.png" alt="Mobile Library Shelf in Light Theme" width="240" /> |
+
+### Desktop Bookshelf (Dark & Light Themes)
+
+| Desktop Bookshelf (Dark) | Desktop Bookshelf (Light) |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop-library-dark.png" alt="Desktop Library Shelf in Dark Theme" width="440" /> | <img src="docs/screenshots/desktop-library-light.png" alt="Desktop Library Shelf in Light Theme" width="440" /> |
+
 ---
 
 ## Features
