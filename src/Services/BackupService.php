@@ -32,6 +32,7 @@ final class BackupService
         'genres' => ['id', 'name'],
         'tags' => ['id', 'name'],
         'collections' => ['id', 'name', 'description', 'created_at'],
+        'smart_shelves' => ['id', 'name', 'description', 'rules_json', 'sort_order', 'created_at', 'updated_at'],
         'books' => [
             'id', 'title', 'subtitle', 'series_id', 'series_volume', 'description',
             'publisher', 'publication_date', 'language', 'isbn', 'cover_storage_key',
@@ -70,9 +71,12 @@ final class BackupService
 
     /** Tables with an auto-increment numeric `id` column. */
     private const AUTO_INCREMENT_TABLES = [
-        'series', 'authors', 'genres', 'tags', 'collections', 'books',
+        'series', 'authors', 'genres', 'tags', 'collections', 'smart_shelves', 'books',
         'book_files', 'reading_progress', 'bookmarks', 'notes', 'highlights', 'reading_history',
     ];
+
+    /** Optional tables added in later migrations (allowed to be absent in older v1 snapshots). */
+    private const OPTIONAL_TABLES = ['smart_shelves'];
 
     /**
      * Exports a complete, self-verifying snapshot of the library database.
@@ -291,6 +295,10 @@ final class BackupService
         $totalRows = 0;
         foreach (self::TABLE_COLUMNS as $table => $columns) {
             if (!array_key_exists($table, $tables)) {
+                if (in_array($table, self::OPTIONAL_TABLES, true)) {
+                    $counts[$table] = 0;
+                    continue;
+                }
                 $errors[] = "Missing required table \"{$table}\" in backup.";
                 $counts[$table] = 0;
                 continue;
@@ -438,6 +446,9 @@ final class BackupService
             // Clear existing user data in reverse foreign-key order (preserves sessions & auth_attempts)
             $deleteOrder = array_reverse(array_keys(self::TABLE_COLUMNS));
             foreach ($deleteOrder as $table) {
+                if ($this->existingColumns($pdo, $table, self::TABLE_COLUMNS[$table]) === []) {
+                    continue;
+                }
                 $pdo->exec("DELETE FROM `{$table}`");
             }
 
@@ -487,6 +498,10 @@ final class BackupService
         $errors = [];
         $totalVerified = 0;
         foreach (array_keys(self::TABLE_COLUMNS) as $table) {
+            if ($this->existingColumns($pdo, $table, self::TABLE_COLUMNS[$table]) === []) {
+                $verifiedCounts[$table] = 0;
+                continue;
+            }
             $stmt = $pdo->query("SELECT COUNT(*) FROM `{$table}`");
             $actual = $stmt !== false ? (int) $stmt->fetchColumn() : 0;
             $verifiedCounts[$table] = $actual;
@@ -663,6 +678,9 @@ final class BackupService
     {
         $canonical = [];
         foreach (array_keys(self::TABLE_COLUMNS) as $table) {
+            if (in_array($table, self::OPTIONAL_TABLES, true) && !array_key_exists($table, $tables)) {
+                continue;
+            }
             $canonical[$table] = $tables[$table] ?? [];
         }
         $encoded = json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);

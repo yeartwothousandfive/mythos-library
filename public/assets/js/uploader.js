@@ -179,6 +179,56 @@
         return hasher.digestHex();
     }
 
+    // Best-effort client-side PDF page-1 cover renderer using vendored Mozilla PDF.js (zero server binaries)
+    let pdfjsPromise = null;
+    async function generatePdfCoverBase64(file) {
+        // Avoid decoding massive >60 MB PDFs in mobile browser RAM during upload
+        if (!file || file.size > 60 * 1024 * 1024) return null;
+        try {
+            if (!pdfjsPromise) {
+                pdfjsPromise = import('/assets/vendor/pdfjs/pdf.min.js').then((lib) => {
+                    lib.GlobalWorkerOptions.workerSrc = '/assets/vendor/pdfjs/pdf.worker.min.js';
+                    return lib;
+                });
+            }
+            const pdfjsLib = await pdfjsPromise;
+            const data = new Uint8Array(await file.arrayBuffer());
+            const loadingTask = pdfjsLib.getDocument({
+                data,
+                cMapUrl: '/assets/vendor/pdfjs/cmaps/',
+                cMapPacked: true,
+                standardFontDataUrl: '/assets/vendor/pdfjs/standard_fonts/',
+                wasmUrl: '/assets/vendor/pdfjs/wasm/',
+                iccUrl: '/assets/vendor/pdfjs/iccs/',
+                useSystemFonts: true,
+            });
+            const pdf = await loadingTask.promise;
+            const page = await pdf.getPage(1);
+            const baseVp = page.getViewport({ scale: 1 });
+            const targetWidth = 560;
+            const scale = Math.min(2.0, Math.max(0.3, targetWidth / Math.max(1, baseVp.width)));
+            const vp = page.getViewport({ scale });
+
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(vp.width));
+            canvas.height = Math.max(1, Math.round(vp.height));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+                await pdf.destroy();
+                return null;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            await page.render({ canvasContext: ctx, viewport: vp }).promise;
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+            await pdf.destroy();
+            return dataUrl && dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
+        } catch {
+            return null;
+        }
+    }
+
     async function apiPost(url, payload) {
         const response = await fetch(url, {
             method: 'POST',
@@ -272,6 +322,12 @@
             onStep('Uploading directly to private storage…' + dupNote);
             await uploadDirectPut(initRes.upload_url, initRes.headers, file, onProgress);
 
+            let coverDataBase64 = null;
+            if (!bookId && ext === 'pdf') {
+                onStep('Rendering PDF cover thumbnail…');
+                coverDataBase64 = await generatePdfCoverBase64(file);
+            }
+
             onStep('Validating file & extracting cover/metadata…');
             if (typeof onProgress === 'function') {
                 onProgress(100, file.size, file.size);
@@ -281,6 +337,9 @@
                 upload_id: uploadId,
                 sha256,
             }, metadata || {});
+            if (coverDataBase64) {
+                completePayload.cover_data_base64 = coverDataBase64;
+            }
 
             return await apiPost('/api/uploads/complete', completePayload);
         } catch (err) {
@@ -529,6 +588,22 @@
                     }
                 }
             });
+        }
+
+        // PWA Web Share Target handoff: pick up files shared into Mythos from OS Share Sheet
+        if (window.MythosOffline && window.MythosOffline.isSupported()) {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('shared') === '1') {
+                window.MythosOffline.consumeSharedFiles().then((sharedFiles) => {
+                    if (sharedFiles.length > 0) {
+                        addFiles(sharedFiles);
+                        studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                    params.delete('shared');
+                    const cleanUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
+                    window.history.replaceState({}, '', cleanUrl);
+                }).catch(() => {});
+            }
         }
     }
 

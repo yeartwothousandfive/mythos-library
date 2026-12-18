@@ -13,6 +13,7 @@ use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\SmartShelfRepository;
 use Throwable;
 
 final class OrganizationController
@@ -22,19 +23,22 @@ final class OrganizationController
     private OrganizationRepository $org;
     private View $view;
     private ?ReadingRepository $reading;
+    private ?SmartShelfRepository $smartShelves;
 
     public function __construct(
         Config $config,
         BookRepository $books,
         OrganizationRepository $org,
         View $view,
-        ?ReadingRepository $reading = null
+        ?ReadingRepository $reading = null,
+        ?SmartShelfRepository $smartShelves = null
     ) {
         $this->config = $config;
         $this->books = $books;
         $this->org = $org;
         $this->view = $view;
         $this->reading = $reading;
+        $this->smartShelves = $smartShelves;
     }
 
     // =========================================================================
@@ -593,6 +597,166 @@ final class OrganizationController
             Flash::set('warning', 'Tag not found.');
         }
         return Response::redirect('/tags');
+    }
+
+    // =========================================================================
+    // Smart Shelves (Dynamic Rule-Based Collections — Phase 7)
+    // =========================================================================
+
+    public function smartShelves(Request $request): Response
+    {
+        $q = trim((string) ($request->query('q') ?? ''));
+        $shelves = $this->smartShelves !== null
+            ? $this->smartShelves->listAll($this->books, $q !== '' ? $q : null)
+            : [];
+        $facets = $this->org->filterFacets();
+
+        foreach ($shelves as &$shelf) {
+            $shelf['rule_pills'] = SmartShelfRepository::describeRules($shelf['rules'], $facets);
+        }
+        unset($shelf);
+
+        return $this->renderHub('organization/smart_shelves', [
+            'pageTitle' => 'Smart Shelves — Mythos Library',
+            'appBarTitle' => 'Smart Shelves',
+            'activeTab' => 'smart_shelves',
+            'searchQuery' => $q,
+            'smartShelves' => $shelves,
+            'facets' => $facets,
+            'sortOptions' => BookRepository::SORT_OPTIONS,
+        ]);
+    }
+
+    public function createSmartShelf(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken()) || $this->smartShelves === null) {
+            Flash::set('error', 'Security token mismatch. Smart shelf was not created.');
+            return Response::redirect('/smart-shelves');
+        }
+
+        $name = (string) ($request->post('name') ?? '');
+        $description = $request->post('description');
+        $sort = (string) ($request->post('sort_order') ?? 'date_added_desc');
+        $rules = $this->extractSmartShelfRulesFromPost($request);
+
+        $result = $this->smartShelves->create($name, $description, $rules, $sort);
+        if (!$result['ok']) {
+            Flash::set('error', (string) ($result['error'] ?? 'Could not create smart shelf.'));
+            $returnTo = \Mythos\Core\Auth::sanitizeNextPath($request->post('return_to') ?? '/smart-shelves');
+            return Response::redirect($returnTo);
+        }
+
+        Flash::set('success', 'Smart shelf "' . trim($name) . '" created.');
+        return Response::redirect('/smart-shelves/' . (int) $result['id']);
+    }
+
+    /**
+     * @param array<string, string> $params
+     */
+    public function showSmartShelf(Request $request, array $params): Response
+    {
+        $id = $this->parseId($params['id'] ?? null);
+        $shelf = ($id !== null && $this->smartShelves !== null) ? $this->smartShelves->findById($id) : null;
+        if ($shelf === null) {
+            return $this->notFound();
+        }
+
+        $querySort = $request->query('sort');
+        $sort = ($querySort !== null && $querySort !== '')
+            ? BookRepository::normalizeSort($querySort)
+            : (string) $shelf['sort_order'];
+
+        $books = $this->books->queryBooks($shelf['rules'], $sort);
+        $facets = $this->org->filterFacets();
+        $rulePills = SmartShelfRepository::describeRules($shelf['rules'], $facets);
+        $progressByBook = $this->loadProgressMap();
+
+        $html = $this->view->render('organization/smart_shelf_show', [
+            'pageTitle' => $shelf['name'] . ' — Smart Shelf — Mythos Library',
+            'appBarTitle' => $shelf['name'],
+            'backHref' => '/smart-shelves',
+            'activeNav' => 'collections',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+            'flashes' => Flash::consume(),
+            'extraScripts' => ['/assets/js/organization.js'],
+            'shelf' => $shelf,
+            'books' => $books,
+            'facets' => $facets,
+            'rulePills' => $rulePills,
+            'currentSort' => $sort,
+            'sortOptions' => BookRepository::SORT_OPTIONS,
+            'progressByBook' => $progressByBook,
+        ], 'layouts/base');
+
+        return Response::html($html);
+    }
+
+    /**
+     * @param array<string, string> $params
+     */
+    public function updateSmartShelf(Request $request, array $params): Response
+    {
+        $id = $this->parseId($params['id'] ?? null);
+        if (!Csrf::verify($request->csrfToken()) || $id === null || $this->smartShelves === null) {
+            Flash::set('error', 'Security token mismatch. Smart shelf was not updated.');
+            return Response::redirect('/smart-shelves');
+        }
+
+        $name = (string) ($request->post('name') ?? '');
+        $description = $request->post('description');
+        $sort = (string) ($request->post('sort_order') ?? 'date_added_desc');
+        $rules = $this->extractSmartShelfRulesFromPost($request);
+
+        $result = $this->smartShelves->update($id, $name, $description, $rules, $sort);
+        if (!$result['ok']) {
+            Flash::set('error', (string) ($result['error'] ?? 'Could not update smart shelf.'));
+        } else {
+            Flash::set('success', 'Smart shelf updated.');
+        }
+
+        return Response::redirect('/smart-shelves/' . $id);
+    }
+
+    /**
+     * @param array<string, string> $params
+     */
+    public function deleteSmartShelf(Request $request, array $params): Response
+    {
+        $id = $this->parseId($params['id'] ?? null);
+        if (!Csrf::verify($request->csrfToken()) || $id === null || $this->smartShelves === null) {
+            Flash::set('error', 'Security token mismatch. Smart shelf was not deleted.');
+            return Response::redirect('/smart-shelves');
+        }
+
+        $shelf = $this->smartShelves->findById($id);
+        if ($shelf !== null && $this->smartShelves->delete($id)) {
+            Flash::set('success', 'Deleted smart shelf "' . $shelf['name'] . '". Your books were kept safely in your library.');
+        } else {
+            Flash::set('warning', 'Smart shelf not found.');
+        }
+
+        return Response::redirect('/smart-shelves');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function extractSmartShelfRulesFromPost(Request $request): array
+    {
+        return [
+            'q' => $request->post('rule_q') ?? '',
+            'status' => $request->post('rule_status') ?? '',
+            'format' => $request->post('rule_format') ?? '',
+            'favorite' => $request->post('rule_favorite') === '1',
+            'rating' => $request->post('rule_rating') ?? '',
+            'author' => $request->post('rule_author') ?? '',
+            'series' => $request->post('rule_series') ?? '',
+            'genre' => $request->post('rule_genre') ?? '',
+            'tag' => $request->post('rule_tag') ?? '',
+            'collection' => $request->post('rule_collection') ?? '',
+            'language' => $request->post('rule_language') ?? '',
+        ];
     }
 
     // =========================================================================

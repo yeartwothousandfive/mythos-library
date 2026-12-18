@@ -27,10 +27,12 @@ use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\SmartShelfRepository;
 use Mythos\Repositories\StatsRepository;
 use Mythos\Services\BackupService;
 use Mythos\Services\BookExtractor;
 use Mythos\Services\FileValidator;
+use Mythos\Services\MetadataLookupService;
 use Mythos\Services\PreflightService;
 use Mythos\Storage\LocalStorage;
 use Mythos\Storage\R2Storage;
@@ -324,6 +326,7 @@ try {
         $pdo->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)');
         $pdo->exec('CREATE TABLE book_tags (book_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (book_id, tag_id))');
         $pdo->exec('CREATE TABLE collections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE smart_shelves (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NULL, rules_json TEXT NOT NULL, sort_order TEXT NOT NULL DEFAULT "date_added_desc", created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         $pdo->exec('CREATE TABLE collection_books (collection_id INTEGER NOT NULL, book_id INTEGER NOT NULL, added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (collection_id, book_id))');
         $pdo->exec('CREATE TABLE reading_progress (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NOT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, progress_percent REAL NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (book_id, format))');
         $pdo->exec('CREATE TABLE bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, label TEXT NOT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
@@ -358,13 +361,84 @@ try {
         $repo = new BookRepository($pdo);
         $readingRepo = new ReadingRepository($pdo);
         $orgRepo = new OrganizationRepository($pdo);
+        $smartShelfRepo = new SmartShelfRepository($pdo);
         $annRepo = new AnnotationRepository($pdo);
         $statsRepo = new StatsRepository($pdo);
-        $libCtrl = new LibraryController($config, $repo, $view, $readingRepo, $orgRepo);
-        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo, $orgRepo, $annRepo, $statsRepo);
+        $mockCoverPng = str_repeat(samplePngBytes(), 4); // > 200 bytes valid PNG payload
+        $mockMetadataLookup = new MetadataLookupService(static function (string $url, int $maxBytes) use ($mockCoverPng): array {
+            if (str_starts_with($url, 'https://www.googleapis.com/books/v1/volumes')) {
+                return [
+                    'status' => 200,
+                    'headers' => ['content-type' => 'application/json'],
+                    'body' => (string) json_encode([
+                        'items' => [[
+                            'volumeInfo' => [
+                                'title' => 'A Wizard of Earthsea',
+                                'subtitle' => 'Earthsea Cycle #1',
+                                'authors' => ['Ursula K. Le Guin'],
+                                'publisher' => 'Parnassus Press',
+                                'publishedDate' => '1968',
+                                'language' => 'en',
+                                'description' => '<p>A classic coming-of-age fantasy in the Archipelago.</p>',
+                                'categories' => ['Fiction / Fantasy'],
+                                'industryIdentifiers' => [
+                                    ['type' => 'ISBN_13', 'identifier' => '9780547773742'],
+                                ],
+                                'imageLinks' => [
+                                    'thumbnail' => 'http://books.google.com/books/content?id=earthsea&edge=curl',
+                                ],
+                            ],
+                        ]],
+                    ]),
+                ];
+            }
+            if (str_starts_with($url, 'https://openlibrary.org/search.json')) {
+                return [
+                    'status' => 200,
+                    'headers' => ['content-type' => 'application/json'],
+                    'body' => (string) json_encode([
+                        'docs' => [[
+                            'title' => 'The Tombs of Atuan',
+                            'author_name' => ['Ursula K. Le Guin'],
+                            'publisher' => ['Atheneum'],
+                            'first_publish_year' => 1971,
+                            'isbn' => ['9781442459984'],
+                            'language' => ['eng'],
+                            'subject' => ['Fantasy', 'Magic'],
+                            'cover_i' => 123456,
+                            'first_sentence' => ['Tenar grows up as priestess of the Nameless Ones.'],
+                        ]],
+                    ]),
+                ];
+            }
+            if (str_starts_with($url, 'https://covers.openlibrary.org/b/id/123456-L.jpg') || str_starts_with($url, 'https://books.google.com/books/content')) {
+                return [
+                    'status' => 200,
+                    'headers' => ['content-type' => 'image/png'],
+                    'body' => $mockCoverPng,
+                ];
+            }
+            if (str_contains($url, 'redirect-evil')) {
+                return [
+                    'status' => 302,
+                    'headers' => ['location' => 'https://evil.example.com/pwn.png'],
+                    'body' => '',
+                ];
+            }
+            if (str_contains($url, 'svg-cover')) {
+                return [
+                    'status' => 200,
+                    'headers' => ['content-type' => 'image/svg+xml'],
+                    'body' => str_repeat('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 6),
+                ];
+            }
+            return ['status' => 404, 'headers' => [], 'body' => ''];
+        });
+        $libCtrl = new LibraryController($config, $repo, $view, $readingRepo, $orgRepo, $smartShelfRepo);
+        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo, $orgRepo, $annRepo, $statsRepo, $mockMetadataLookup);
         $uploadCtrl = new UploadController($config, $repo, $storage);
         $readerCtrl = new ReaderController($config, $repo, $readingRepo, $storage, $view, $annRepo);
-        $orgCtrl = new OrganizationController($config, $repo, $orgRepo, $view, $readingRepo);
+        $orgCtrl = new OrganizationController($config, $repo, $orgRepo, $view, $readingRepo, $smartShelfRepo);
         $annCtrl = new AnnotationController($config, $repo, $annRepo, $view);
         $statsCtrl = new StatsController($config, $repo, $statsRepo, $view);
         $backupService = new BackupService();
@@ -380,7 +454,13 @@ try {
         $router->get('/books/{id}/read', [$readerCtrl, 'read'], requireAuth: true);
         $router->get('/books/{id}/files/{fileId}/raw', [$readerCtrl, 'raw'], requireAuth: true);
         $router->get('/api/books/{id}/files/{fileId}/source', [$readerCtrl, 'source'], requireAuth: true);
+        $router->get('/api/books/{id}/progress', [$readerCtrl, 'getProgress'], requireAuth: true);
         $router->post('/api/books/{id}/progress', [$readerCtrl, 'saveProgress'], requireAuth: true);
+        $router->post('/books/bulk', [$bookCtrl, 'bulkAction'], requireAuth: true);
+        $router->post('/api/books/bulk', [$bookCtrl, 'bulkAction'], requireAuth: true);
+        $router->get('/api/metadata/search', [$bookCtrl, 'metadataSearch'], requireAuth: true);
+        $router->get('/api/metadata/cover-preview', [$bookCtrl, 'metadataCoverPreview'], requireAuth: true);
+        $router->post('/share-target', [$bookCtrl, 'shareTargetFallback'], requireAuth: true);
         $router->post('/api/reader/preferences', [$readerCtrl, 'savePreferences'], requireAuth: true);
         $router->get('/books/{id}/edit', [$bookCtrl, 'editForm'], requireAuth: true);
         $router->get('/books/{id}/cover', [$bookCtrl, 'cover'], requireAuth: true);
@@ -416,6 +496,12 @@ try {
         $router->get('/tags', [$orgCtrl, 'tags'], requireAuth: true);
         $router->post('/tags/{id}/edit', [$orgCtrl, 'updateTag'], requireAuth: true);
         $router->post('/tags/{id}/delete', [$orgCtrl, 'deleteTag'], requireAuth: true);
+        // Phase 7 Smart Shelves
+        $router->get('/smart-shelves', [$orgCtrl, 'smartShelves'], requireAuth: true);
+        $router->post('/smart-shelves', [$orgCtrl, 'createSmartShelf'], requireAuth: true);
+        $router->get('/smart-shelves/{id}', [$orgCtrl, 'showSmartShelf'], requireAuth: true);
+        $router->post('/smart-shelves/{id}/edit', [$orgCtrl, 'updateSmartShelf'], requireAuth: true);
+        $router->post('/smart-shelves/{id}/delete', [$orgCtrl, 'deleteSmartShelf'], requireAuth: true);
         $router->get('/api/search', [$orgCtrl, 'quickSearch'], requireAuth: true);
         // Phase 5 routes
         $router->get('/annotations', [$annCtrl, 'index'], requireAuth: true);
@@ -1457,6 +1543,363 @@ XML;
             $goodLock->status() === 204 && !$auth->isAuthenticated(),
             'POST /lock with valid CSRF returns 204 and destroys the server session'
         );
+
+        // 13. Phase 7: Cloud & Multi-Device PWA Upgrades
+        echo "\n13. Phase 7 Cloud & Multi-Device PWA Upgrades\n";
+
+        // Verify unauthenticated protection on all Phase 7 routes
+        assertTrue($router->dispatch(new Request('GET', '/smart-shelves'), $auth, $view)->status() === 302, 'Unauthenticated GET /smart-shelves redirects to /');
+        assertTrue($router->dispatch(new Request('POST', '/books/bulk'), $auth, $view)->status() === 401, 'Unauthenticated POST /books/bulk returns 401');
+        assertTrue($router->dispatch(new Request('GET', '/api/metadata/search', ['q' => 'earthsea'], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated GET /api/metadata/search returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/api/books/1/progress', ['format' => 'epub'], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated GET /api/books/1/progress returns 401 JSON');
+        assertTrue($router->dispatch(new Request('POST', '/share-target'), $auth, $view)->status() === 401, 'Unauthenticated POST /share-target returns 401');
+
+        // Re-unlock session for Phase 7 authenticated E2E tests
+        assertTrue($auth->attemptLogin('482913', '203.0.113.5')['ok'] === true, 'Re-authenticates for Phase 7 tests');
+        $csrf7 = Csrf::token();
+
+        // 13a. Online Metadata & Cover Lookup (SSRF allowlist + Google Books + Open Library)
+        assertTrue(MetadataLookupService::isAllowedCoverUrl('https://covers.openlibrary.org/b/id/123456-L.jpg'), 'Allowlists HTTPS covers.openlibrary.org');
+        assertTrue(MetadataLookupService::isAllowedCoverUrl('https://books.google.com/books/content?id=abc'), 'Allowlists HTTPS books.google.com');
+        assertTrue(!MetadataLookupService::isAllowedCoverUrl('http://covers.openlibrary.org/b/id/1.jpg'), 'Blocks non-HTTPS cover URL');
+        assertTrue(!MetadataLookupService::isAllowedCoverUrl('https://127.0.0.1/secret.png'), 'Blocks loopback SSRF cover URL');
+        assertTrue(!MetadataLookupService::isAllowedCoverUrl('https://169.254.169.254/latest/meta-data/'), 'Blocks cloud metadata SSRF URL');
+        assertTrue(!MetadataLookupService::isAllowedCoverUrl('https://evil.example.com/cover.jpg'), 'Blocks arbitrary external host cover URL');
+        assertTrue(!MetadataLookupService::isAllowedCoverUrl('https://covers.openlibrary.org:8443/b/id/1.jpg'), 'Blocks non-443 port on cover URL');
+
+        $redirectCheck = $mockMetadataLookup->fetchCoverImage('https://covers.openlibrary.org/redirect-evil', 5242880);
+        assertTrue($redirectCheck['ok'] === false, 'Blocks cover redirect to disallowed external host');
+        $svgCoverCheck = $mockMetadataLookup->fetchCoverImage('https://covers.openlibrary.org/svg-cover', 5242880);
+        assertTrue($svgCoverCheck['ok'] === false, 'Blocks SVG payload returned by remote cover URL');
+
+        $metaSearchRes = $router->dispatch(
+            new Request('GET', '/api/metadata/search', ['q' => 'Earthsea', 'provider' => 'all'], [], ['accept' => 'application/json']),
+            $auth,
+            $view
+        );
+        $metaSearchJson = json_decode($metaSearchRes->body(), true);
+        assertTrue(
+            $metaSearchRes->status() === 200
+            && ($metaSearchJson['ok'] ?? false) === true
+            && count($metaSearchJson['results'] ?? []) === 2
+            && str_starts_with((string) ($metaSearchJson['results'][0]['cover_preview_url'] ?? ''), '/api/metadata/cover-preview?url='),
+            'GET /api/metadata/search aggregates Google Books + Open Library with same-origin CSP-safe cover_preview_url'
+        );
+
+        $previewOk = $router->dispatch(
+            new Request('GET', '/api/metadata/cover-preview', ['url' => 'https://covers.openlibrary.org/b/id/123456-L.jpg']),
+            $auth,
+            $view
+        );
+        assertTrue($previewOk->status() === 200 && $previewOk->header('Content-Type') === 'image/png', 'GET /api/metadata/cover-preview proxies allowlisted cover image');
+
+        $previewBlocked = $router->dispatch(
+            new Request('GET', '/api/metadata/cover-preview', ['url' => 'https://127.0.0.1/admin']),
+            $auth,
+            $view
+        );
+        assertTrue($previewBlocked->status() === 400, 'GET /api/metadata/cover-preview rejects non-allowlisted SSRF URL with 400');
+
+        // 13b. Client-Side PDF Cover Generation on Upload & Manage CSP
+        $managePage = $router->dispatch(new Request('GET', '/manage'), $auth, $view);
+        assertTrue(
+            $managePage->status() === 200
+            && str_contains((string) $managePage->header('Content-Security-Policy'), "worker-src 'self' blob:")
+            && str_contains((string) $managePage->header('Content-Security-Policy'), "style-src 'self';"),
+            'GET /manage emits CSP permitting same-origin PDF.js worker while keeping style-src strict'
+        );
+
+        $pdfPayload = "%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+        $pdfSha = hash('sha256', $pdfPayload);
+        $pdfInitRes = $router->dispatch(
+            new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'filename' => 'cloud-handbook.pdf',
+                'size' => strlen($pdfPayload),
+                'sha256' => $pdfSha,
+            ])),
+            $auth,
+            $view
+        );
+        $pdfInit = json_decode($pdfInitRes->body(), true);
+        $pdfParsed = parse_url((string) ($pdfInit['upload_url'] ?? ''));
+        parse_str((string) ($pdfParsed['query'] ?? ''), $pdfPutQuery);
+        $router->dispatch(new Request('PUT', (string) ($pdfParsed['path'] ?? ''), $pdfPutQuery, [], ['content-type' => 'application/pdf'], '127.0.0.1', false, $pdfPayload), $auth, $view);
+
+        $pdfCompleteRes = $router->dispatch(
+            new Request('POST', '/api/uploads/complete', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'upload_id' => $pdfInit['upload_id'] ?? '',
+                'sha256' => $pdfSha,
+                'cover_data_base64' => 'data:image/png;base64,' . base64_encode(samplePngBytes()),
+            ])),
+            $auth,
+            $view
+        );
+        $pdfComplete = json_decode($pdfCompleteRes->body(), true);
+        $pdfBookId = (int) ($pdfComplete['book_id'] ?? 0);
+        assertTrue($pdfCompleteRes->status() === 200 && $pdfBookId > 0 && ($pdfComplete['has_cover'] ?? false) === true, 'PDF upload saves validated client-rendered cover_data_base64');
+
+        // Ensure malicious SVG cover_data_base64 is rejected cleanly without blocking PDF creation
+        $pdfInit2 = json_decode($router->dispatch(
+            new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'filename' => 'svg-test.pdf',
+                'size' => strlen($pdfPayload),
+                'sha256' => $pdfSha,
+            ])),
+            $auth,
+            $view
+        )->body(), true);
+        $pdfParsed2 = parse_url((string) ($pdfInit2['upload_url'] ?? ''));
+        parse_str((string) ($pdfParsed2['query'] ?? ''), $pdfPutQuery2);
+        $router->dispatch(new Request('PUT', (string) ($pdfParsed2['path'] ?? ''), $pdfPutQuery2, [], ['content-type' => 'application/pdf'], '127.0.0.1', false, $pdfPayload), $auth, $view);
+        $pdfSvgComplete = json_decode($router->dispatch(
+            new Request('POST', '/api/uploads/complete', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'upload_id' => $pdfInit2['upload_id'] ?? '',
+                'sha256' => $pdfSha,
+                'cover_data_base64' => 'data:image/svg+xml;base64,' . base64_encode('<svg><script>alert(1)</script></svg>'),
+            ])),
+            $auth,
+            $view
+        )->body(), true);
+        $pdfBookId2 = (int) ($pdfSvgComplete['book_id'] ?? 0);
+        assertTrue($pdfBookId2 > 0 && ($pdfSvgComplete['has_cover'] ?? true) === false, 'PDF upload rejects malicious SVG cover_data_base64 cleanly');
+
+        // Apply remote_cover_url via Edit Book POST
+        $editRemoteRes = $router->dispatch(
+            new Request('POST', "/books/{$pdfBookId2}/edit", [], [
+                '_csrf' => $csrf7,
+                'title' => 'Remote Covered PDF',
+                'reading_status' => 'not_started',
+                'remote_cover_url' => 'https://covers.openlibrary.org/b/id/123456-L.jpg',
+            ]),
+            $auth,
+            $view
+        );
+        $refreshedPdf2 = $repo->findBookById($pdfBookId2);
+        assertTrue($editRemoteRes->status() === 302 && !empty($refreshedPdf2['cover_storage_key']), 'POST /books/{id}/edit downloads & stores allowlisted remote_cover_url');
+
+        // 13c. Smart Shelves CRUD, Dynamic Querying & Backup Compatibility
+        $emptyRuleRes = $smartShelfRepo->create('Empty Rules', null, []);
+        assertTrue($emptyRuleRes['ok'] === false, 'SmartShelfRepository rejects smart shelf with zero filter rules');
+
+        $ssCreateRes = $router->dispatch(
+            new Request('POST', '/smart-shelves', [], [
+                '_csrf' => $csrf7,
+                'name' => 'Unread PDFs',
+                'description' => 'PDF documents waiting to be read',
+                'rule_format' => 'pdf',
+                'rule_status' => 'not_started',
+                'sort_order' => 'title_asc',
+            ]),
+            $auth,
+            $view
+        );
+        assertTrue($ssCreateRes->status() === 302 && str_starts_with((string) $ssCreateRes->header('Location'), '/smart-shelves/'), 'POST /smart-shelves creates dynamic smart shelf');
+        $smartShelfId = (int) basename((string) $ssCreateRes->header('Location'));
+
+        $ssIndexRes = $router->dispatch(new Request('GET', '/smart-shelves'), $auth, $view);
+        assertTrue(
+            $ssIndexRes->status() === 200
+            && str_contains($ssIndexRes->body(), 'Unread PDFs')
+            && !str_contains($ssIndexRes->body(), ' style="'),
+            'GET /smart-shelves renders dynamic shelves cleanly without inline styles'
+        );
+
+        $ssShowRes = $router->dispatch(new Request('GET', "/smart-shelves/{$smartShelfId}"), $auth, $view);
+        assertTrue(
+            $ssShowRes->status() === 200
+            && str_contains($ssShowRes->body(), 'Remote Covered PDF')
+            && str_contains($ssShowRes->body(), 'Format: PDF'),
+            'GET /smart-shelves/{id} dynamically lists matching books and rule pills'
+        );
+
+        // Backup & restore includes smart_shelves AND remains compatible with older v1 snapshots missing smart_shelves
+        $snapWithSmart = $backupService->exportSnapshot($pdo);
+        assertTrue(($snapWithSmart['counts']['smart_shelves'] ?? 0) >= 1, 'BackupService exports smart_shelves table in snapshot');
+        assertTrue($backupService->verifySnapshot($snapWithSmart)['ok'] === true, 'BackupService verifies snapshot containing smart_shelves');
+
+        $legacySnap = $snapWithSmart;
+        unset($legacySnap['tables']['smart_shelves']);
+        $legacySnap['integrity_sha256'] = BackupService::computeTablesDigest($legacySnap['tables']);
+        assertTrue($backupService->verifySnapshot($legacySnap)['ok'] === true, 'BackupService stays backward-compatible with older v1 snapshots without smart_shelves');
+
+        // 13d. Bulk Editing on Bookshelf
+        $bulkStatusRes = $router->dispatch(
+            new Request('POST', '/api/books/bulk', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'book_ids' => [$pdfBookId, $pdfBookId2],
+                'action' => 'status',
+                'status' => 'reading',
+            ])),
+            $auth,
+            $view
+        );
+        $bulkStatusJson = json_decode($bulkStatusRes->body(), true);
+        assertTrue(
+            $bulkStatusRes->status() === 200
+            && ($bulkStatusJson['affected'] ?? 0) === 2
+            && ($repo->findBookById($pdfBookId)['reading_status'] ?? '') === 'reading',
+            'POST /api/books/bulk updates reading status across multiple books'
+        );
+
+        $bulkTagRes = $router->dispatch(
+            new Request('POST', '/api/books/bulk', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'book_ids' => [$pdfBookId, $pdfBookId2],
+                'action' => 'tag_add',
+                'tags' => 'cloud-sync, reference',
+            ])),
+            $auth,
+            $view
+        );
+        assertTrue(
+            $bulkTagRes->status() === 200
+            && in_array('cloud-sync', $repo->findBookById($pdfBookId)['tags'] ?? [], true),
+            'POST /api/books/bulk attaches tags to multiple selected books'
+        );
+
+        $bulkSeriesRes = $router->dispatch(
+            new Request('POST', '/api/books/bulk', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'book_ids' => [$pdfBookId, $pdfBookId2],
+                'action' => 'series_set',
+                'series_name' => 'Cloud Manuals',
+            ])),
+            $auth,
+            $view
+        );
+        assertTrue(
+            $bulkSeriesRes->status() === 200
+            && ($repo->findBookById($pdfBookId2)['series_name'] ?? '') === 'Cloud Manuals',
+            'POST /api/books/bulk assigns series across selected books'
+        );
+
+        // 13e. Smart Cross-Device Resume (Conflict-Safe Progress Sync)
+        $progSave1 = $router->dispatch(
+            new Request('POST', "/api/books/{$pdfBookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'format' => 'pdf',
+                'position' => ['page' => 12, 'zoom' => 1.0],
+                'label' => 'Page 12',
+                'percent' => 40.0,
+            ])),
+            $auth,
+            $view
+        );
+        $progSave1Json = json_decode($progSave1->body(), true);
+        assertTrue(
+            $progSave1->status() === 200 && ($progSave1Json['ok'] ?? false) === true && !empty($progSave1Json['updated_at']),
+            'POST /api/books/{id}/progress returns updated_at sync timestamp'
+        );
+
+        // Simulate Device B saving a strictly newer position
+        $pdo->prepare('UPDATE reading_progress SET position_json = ?, location_label = ?, progress_percent = ?, updated_at = ? WHERE book_id = ? AND format = ?')
+            ->execute([json_encode(['page' => 28, 'zoom' => 1.0]), 'Page 28', 85.0, '2099-01-01 00:00:00', $pdfBookId, 'pdf']);
+
+        $progGet = $router->dispatch(
+            new Request('GET', "/api/books/{$pdfBookId}/progress", ['format' => 'pdf'], [], ['accept' => 'application/json']),
+            $auth,
+            $view
+        );
+        $progGetJson = json_decode($progGet->body(), true);
+        assertTrue(
+            $progGet->status() === 200 && (int) ($progGetJson['progress']['position']['page'] ?? 0) === 28,
+            'GET /api/books/{id}/progress returns latest cross-device position'
+        );
+
+        // Device A tries to save with its older base_updated_at -> must return 409 Conflict and NOT overwrite page 28
+        $progConflict = $router->dispatch(
+            new Request('POST', "/api/books/{$pdfBookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'format' => 'pdf',
+                'position' => ['page' => 13, 'zoom' => 1.0],
+                'label' => 'Page 13',
+                'percent' => 43.0,
+                'base_updated_at' => (string) $progSave1Json['updated_at'],
+            ])),
+            $auth,
+            $view
+        );
+        $progConflictJson = json_decode($progConflict->body(), true);
+        assertTrue(
+            $progConflict->status() === 409
+            && ($progConflictJson['conflict'] ?? false) === true
+            && (int) ($progConflictJson['server_progress']['position']['page'] ?? 0) === 28
+            && (int) ($readingRepo->progressForBookFormat($pdfBookId, 'pdf')['position']['page'] ?? 0) === 28,
+            'Stale device progress save returns 409 Conflict and preserves newer cross-device position'
+        );
+
+        // User explicitly clicks "Keep Here" (force: true) -> overrides cleanly
+        $progForce = $router->dispatch(
+            new Request('POST', "/api/books/{$pdfBookId}/progress", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'format' => 'pdf',
+                'position' => ['page' => 13, 'zoom' => 1.0],
+                'label' => 'Page 13',
+                'percent' => 43.0,
+                'base_updated_at' => (string) $progSave1Json['updated_at'],
+                'force' => true,
+            ])),
+            $auth,
+            $view
+        );
+        assertTrue(
+            $progForce->status() === 200
+            && (int) ($readingRepo->progressForBookFormat($pdfBookId, 'pdf')['position']['page'] ?? 0) === 13,
+            'Forced progress save ("Keep Here") overrides intentionally'
+        );
+
+        // 13f. PWA Manifest Share Target, Offline Pin UI, Metadata Lookup UI, Reader Sync Banner & System Offline Panel
+        $manifest = json_decode((string) file_get_contents(dirname(__DIR__) . '/public/manifest.webmanifest'), true);
+        assertTrue(
+            is_array($manifest) && ($manifest['share_target']['action'] ?? '') === '/share-target',
+            'manifest.webmanifest defines valid PWA Web Share Target at /share-target'
+        );
+
+        $sysPage7 = $router->dispatch(new Request('GET', '/system'), $auth, $view);
+        assertTrue(
+            $sysPage7->status() === 200
+            && str_contains($sysPage7->body(), 'id="offline-storage-panel"')
+            && str_contains($sysPage7->body(), 'id="clear-offline-data-btn"')
+            && !str_contains($sysPage7->body(), ' style="'),
+            'GET /system renders Offline Device Storage panel with 1-tap Clear button and zero inline styles'
+        );
+
+        $bookShow7 = $router->dispatch(new Request('GET', "/books/{$pdfBookId}"), $auth, $view);
+        assertTrue(
+            $bookShow7->status() === 200
+            && str_contains($bookShow7->body(), 'id="offline-pin-btn"')
+            && !str_contains($bookShow7->body(), ' style="'),
+            'GET /books/{id} renders opt-in Pin Offline button without inline styles'
+        );
+
+        $bookEdit7 = $router->dispatch(new Request('GET', "/books/{$pdfBookId}/edit"), $auth, $view);
+        assertTrue(
+            $bookEdit7->status() === 200
+            && str_contains($bookEdit7->body(), 'id="metadata-lookup-studio"')
+            && !str_contains($bookEdit7->body(), ' style="'),
+            'GET /books/{id}/edit renders Online Metadata Lookup card without inline styles'
+        );
+
+        $readerPage7 = $router->dispatch(new Request('GET', "/books/{$pdfBookId}/read"), $auth, $view);
+        assertTrue(
+            $readerPage7->status() === 200
+            && str_contains($readerPage7->body(), 'id="reader-sync-banner"'),
+            'GET /books/{id}/read renders Cross-Device Resume sync banner'
+        );
+
+        // 13g. Bulk Delete cleans up books & stored files cleanly
+        $bulkDeleteRes = $router->dispatch(
+            new Request('POST', '/api/books/bulk', [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf7], '127.0.0.1', false, (string) json_encode([
+                'book_ids' => [$pdfBookId, $pdfBookId2],
+                'action' => 'delete',
+            ])),
+            $auth,
+            $view
+        );
+        assertTrue(
+            $bulkDeleteRes->status() === 200
+            && $repo->findBookById($pdfBookId) === null
+            && $repo->findBookById($pdfBookId2) === null,
+            'POST /api/books/bulk delete removes selected books and cleans up stored files'
+        );
+
+        // Cleanup smart shelf
+        $ssDelRes = $router->dispatch(new Request('POST', "/smart-shelves/{$smartShelfId}/delete", [], ['_csrf' => $csrf7]), $auth, $view);
+        assertTrue($ssDelRes->status() === 302 && $smartShelfRepo->findById($smartShelfId) === null, 'POST /smart-shelves/{id}/delete removes smart shelf cleanly');
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }

@@ -44,11 +44,39 @@ $volStr = $book['series_volume'] !== null
     </div>
 </section>
 
+<!-- Online Metadata & Cover Lookup (Open Library & Google Books) -->
+<section class="card metadata-lookup-card" id="metadata-lookup-studio" aria-label="Online metadata lookup">
+    <div class="metadata-lookup-head">
+        <div>
+            <h2 class="section-title">Lookup Metadata Online</h2>
+            <p class="field-hint">Search Google Books &amp; Open Library by ISBN, title, or author to autofill missing descriptions, details, and cover art.</p>
+        </div>
+    </div>
+    <div class="metadata-lookup-bar">
+        <label for="metadata-lookup-query" class="sr-only">Search ISBN, title, or author</label>
+        <input type="search"
+               id="metadata-lookup-query"
+               class="search-input"
+               placeholder="Enter ISBN, title, or author…"
+               value="<?= $e(!empty($book['isbn']) ? (string) $book['isbn'] : trim((string) $book['title'] . ($authorsStr !== '' ? ' ' . explode(',', $authorsStr)[0] : ''))) ?>">
+        <label for="metadata-lookup-provider" class="sr-only">Metadata provider</label>
+        <select id="metadata-lookup-provider" class="shelf-select">
+            <option value="all">All Sources</option>
+            <option value="google">Google Books</option>
+            <option value="openlibrary">Open Library</option>
+        </select>
+        <button type="button" id="metadata-lookup-btn" class="btn btn-primary btn-sm">Search Online</button>
+    </div>
+    <div id="metadata-lookup-status" class="field-hint mt-sm" hidden></div>
+    <div id="metadata-lookup-results" class="metadata-results-grid" hidden></div>
+</section>
+
 <form method="post"
       action="/books/<?= $e((string) $bookId) ?>/edit"
       enctype="multipart/form-data"
       class="edit-layout">
     <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+    <input type="hidden" name="remote_cover_url" id="field-remote-cover-url" value="">
 
     <!-- Left: Metadata Fields -->
     <div class="card edit-form-card">
@@ -248,6 +276,10 @@ $volStr = $book['series_volume'] !== null
                    class="file-input-block"
                    <?= !$storageConfigured ? 'disabled' : '' ?>>
             <p class="field-hint">JPEG, PNG, WebP, or GIF &middot; Max 5 MB.</p>
+            <p class="field-hint is-info" id="remote-cover-badge" hidden>
+                Online cover selected — click <strong>Save Changes</strong> to apply.
+                <button type="button" id="clear-remote-cover-btn" class="btn-link-inline">Undo</button>
+            </p>
         </div>
 
         <?php if (!empty($book['cover_storage_key'])): ?>

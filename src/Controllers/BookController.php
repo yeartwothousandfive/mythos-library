@@ -16,6 +16,7 @@ use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Repositories\StatsRepository;
 use Mythos\Services\FileValidator;
+use Mythos\Services\MetadataLookupService;
 use Mythos\Storage\StorageInterface;
 use Throwable;
 
@@ -29,6 +30,7 @@ final class BookController
     private ?OrganizationRepository $org;
     private ?AnnotationRepository $annotations;
     private ?StatsRepository $stats;
+    private MetadataLookupService $metadataLookup;
 
     public function __construct(
         Config $config,
@@ -38,12 +40,14 @@ final class BookController
         ?ReadingRepository $reading = null,
         ?OrganizationRepository $org = null,
         ?AnnotationRepository $annotations = null,
-        ?StatsRepository $stats = null
+        ?StatsRepository $stats = null,
+        ?MetadataLookupService $metadataLookup = null
     ) {
         $this->reading = $reading;
         $this->org = $org;
         $this->annotations = $annotations;
         $this->stats = $stats;
+        $this->metadataLookup = $metadataLookup ?? new MetadataLookupService();
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
@@ -79,7 +83,8 @@ final class BookController
             'storageIsLocal' => $this->storage->isLocal(),
         ], 'layouts/base');
 
-        return Response::html($html);
+        return Response::html($html)
+            ->withHeader('Content-Security-Policy', Response::manageContentSecurityPolicy());
     }
 
     /**
@@ -286,6 +291,22 @@ final class BookController
             }
         } elseif ($removeCover) {
             $newCoverKey = null;
+        } else {
+            // Optional online metadata cover URL (strictly allowlisted & validated server-side)
+            $remoteCoverUrl = trim((string) ($request->post('remote_cover_url') ?? ''));
+            if ($remoteCoverUrl !== '' && $this->storage->isConfigured()) {
+                $fetched = $this->metadataLookup->fetchCoverImage($remoteCoverUrl, $this->config->maxCoverBytes());
+                if ($fetched['ok'] && isset($fetched['bytes'], $fetched['mime'], $fetched['ext'])) {
+                    $candidateKey = FileValidator::generateStorageKey('covers', (string) $fetched['ext']);
+                    try {
+                        $this->storage->putObject($candidateKey, (string) $fetched['bytes'], (string) $fetched['mime']);
+                        $newCoverKey = $candidateKey;
+                        $uploadedNewCover = true;
+                    } catch (Throwable $e) {
+                        error_log('[Mythos Remote Cover Store] ' . $e->getMessage());
+                    }
+                }
+            }
         }
 
         $bookData = [
@@ -568,6 +589,218 @@ final class BookController
         }
 
         return Response::redirect('/books/' . $bookId);
+    }
+
+    /**
+     * GET /api/metadata/search?q=...&provider=all|google|openlibrary — Online metadata lookup.
+     */
+    public function metadataSearch(Request $request): Response
+    {
+        $q = trim((string) ($request->query('q') ?? ''));
+        $provider = trim((string) ($request->query('provider') ?? 'all'));
+        if (mb_strlen($q, 'UTF-8') < 2) {
+            return Response::json(['error' => 'Please enter at least 2 characters (title, author, or ISBN).'], 422);
+        }
+
+        $res = $this->metadataLookup->search($q, $provider, 6);
+        $items = [];
+        foreach ($res['results'] as $item) {
+            $coverUrl = isset($item['cover_url']) && is_string($item['cover_url']) ? $item['cover_url'] : null;
+            $item['cover_preview_url'] = ($coverUrl !== null && MetadataLookupService::isAllowedCoverUrl($coverUrl))
+                ? '/api/metadata/cover-preview?url=' . rawurlencode($coverUrl)
+                : null;
+            $items[] = $item;
+        }
+
+        return Response::json([
+            'ok' => true,
+            'query' => $q,
+            'results' => $items,
+            'warnings' => $res['errors'],
+        ]);
+    }
+
+    /**
+     * GET /api/metadata/cover-preview?url=... — Authenticated SSRF-safe cover preview proxy.
+     */
+    public function metadataCoverPreview(Request $request): Response
+    {
+        $url = trim((string) ($request->query('url') ?? ''));
+        if (!MetadataLookupService::isAllowedCoverUrl($url)) {
+            return new Response(400, '');
+        }
+
+        $fetched = $this->metadataLookup->fetchCoverImage($url, $this->config->maxCoverBytes());
+        if (!$fetched['ok'] || !isset($fetched['bytes'], $fetched['mime'])) {
+            return new Response(404, '');
+        }
+
+        return Response::binary((string) $fetched['bytes'], (string) $fetched['mime'], [
+            'Cache-Control' => 'private, max-age=600',
+        ]);
+    }
+
+    /**
+     * POST /books/bulk — Batch-update status, favorite, collection, series, tags, genres, or delete books.
+     */
+    public function bulkAction(Request $request): Response
+    {
+        $returnTo = \Mythos\Core\Auth::sanitizeNextPath($request->post('return_to') ?? '/library');
+        if (!Csrf::verify($request->csrfToken())) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Invalid CSRF token.'], 403)
+                : $this->bulkFail('Security token expired. Please try again.', $returnTo);
+        }
+
+        $body = $request->expectsJson() ? $request->jsonBody() : [];
+        $rawIds = $request->expectsJson()
+            ? (is_array($body['book_ids'] ?? null) ? $body['book_ids'] : [])
+            : $request->postArray('book_ids');
+
+        $bookIds = [];
+        foreach ($rawIds as $v) {
+            $id = (int) $v;
+            if ($id > 0) {
+                $bookIds[$id] = $id;
+            }
+            if (count($bookIds) >= 500) {
+                break;
+            }
+        }
+        $bookIds = array_values($bookIds);
+
+        if ($bookIds === []) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Please select at least one book.'], 422)
+                : $this->bulkFail('Please select at least one book.', $returnTo);
+        }
+
+        $action = trim((string) ($body['action'] ?? $request->post('action') ?? ''));
+        $count = 0;
+        $message = '';
+
+        switch ($action) {
+            case 'status':
+                $status = FileValidator::normalizeReadingStatus((string) ($body['status'] ?? $request->post('status') ?? ''));
+                $count = $this->books->bulkUpdateStatus($bookIds, $status);
+                $message = sprintf('Updated reading status to %s for %d book(s).', FileValidator::readingStatusLabel($status), $count);
+                break;
+
+            case 'favorite':
+                $count = $this->books->bulkSetFavorite($bookIds, true);
+                $message = sprintf('Marked %d book(s) as favorite.', $count);
+                break;
+
+            case 'unfavorite':
+                $count = $this->books->bulkSetFavorite($bookIds, false);
+                $message = sprintf('Removed favorite mark from %d book(s).', $count);
+                break;
+
+            case 'collection_add':
+                $collectionId = $this->parseId((string) ($body['collection_id'] ?? $request->post('collection_id') ?? ''));
+                if ($this->org === null || $collectionId === null || $this->org->findCollectionById($collectionId) === null) {
+                    return $request->expectsJson()
+                        ? Response::json(['error' => 'Please choose a valid collection.'], 422)
+                        : $this->bulkFail('Please choose a valid collection.', $returnTo);
+                }
+                foreach ($bookIds as $bid) {
+                    if ($this->org->addBookToCollection($collectionId, $bid)) {
+                        $count++;
+                    }
+                }
+                $message = sprintf('Added %d book(s) to collection.', $count);
+                break;
+
+            case 'collection_remove':
+                $collectionId = $this->parseId((string) ($body['collection_id'] ?? $request->post('collection_id') ?? ''));
+                if ($this->org === null || $collectionId === null) {
+                    return $request->expectsJson()
+                        ? Response::json(['error' => 'Please choose a valid collection.'], 422)
+                        : $this->bulkFail('Please choose a valid collection.', $returnTo);
+                }
+                foreach ($bookIds as $bid) {
+                    $this->org->removeBookFromCollection($collectionId, $bid);
+                    $count++;
+                }
+                $message = sprintf('Removed %d book(s) from collection.', $count);
+                break;
+
+            case 'series_set':
+                $seriesName = trim((string) ($body['series_name'] ?? $request->post('series_name') ?? ''));
+                $count = $this->books->bulkSetSeries($bookIds, $seriesName !== '' ? $seriesName : null);
+                $message = $seriesName !== ''
+                    ? sprintf('Assigned %d book(s) to series "%s".', $count, $seriesName)
+                    : sprintf('Cleared series from %d book(s).', $count);
+                break;
+
+            case 'tag_add':
+                $tags = self::splitCommaList((string) ($body['tags'] ?? $request->post('tags') ?? ''));
+                if ($tags === []) {
+                    return $request->expectsJson()
+                        ? Response::json(['error' => 'Please enter at least one tag.'], 422)
+                        : $this->bulkFail('Please enter at least one tag.', $returnTo);
+                }
+                $count = $this->books->bulkAddTags($bookIds, $tags);
+                $message = sprintf('Added tag(s) to %d book(s).', $count);
+                break;
+
+            case 'genre_add':
+                $genres = self::splitCommaList((string) ($body['genres'] ?? $request->post('genres') ?? ''));
+                if ($genres === []) {
+                    return $request->expectsJson()
+                        ? Response::json(['error' => 'Please enter at least one genre.'], 422)
+                        : $this->bulkFail('Please enter at least one genre.', $returnTo);
+                }
+                $count = $this->books->bulkAddGenres($bookIds, $genres);
+                $message = sprintf('Added genre(s) to %d book(s).', $count);
+                break;
+
+            case 'delete':
+                $deletedObjects = 0;
+                foreach ($bookIds as $bid) {
+                    $deleted = $this->books->deleteBook($bid);
+                    if ($deleted !== null) {
+                        $count++;
+                        foreach ($deleted['file_keys'] as $key) {
+                            if ($this->safeDelete($key)) {
+                                $deletedObjects++;
+                            }
+                        }
+                        if ($deleted['cover_storage_key'] !== null) {
+                            $this->safeDelete($deleted['cover_storage_key']);
+                        }
+                    }
+                }
+                $message = sprintf('Deleted %d book(s) and cleaned up %d stored file(s).', $count, $deletedObjects);
+                break;
+
+            default:
+                return $request->expectsJson()
+                    ? Response::json(['error' => 'Unsupported bulk action.'], 422)
+                    : $this->bulkFail('Please choose a bulk action to apply.', $returnTo);
+        }
+
+        if ($request->expectsJson()) {
+            return Response::json(['ok' => true, 'affected' => $count, 'message' => $message]);
+        }
+
+        Flash::set('success', $message);
+        return Response::redirect($returnTo);
+    }
+
+    /**
+     * POST /share-target — Server-side fallback when the PWA Web Share Target isn't intercepted by sw.js.
+     */
+    public function shareTargetFallback(Request $request): Response
+    {
+        Flash::set('info', 'Install Mythos as a PWA app to receive shared ebook files directly into Upload Studio, or pick files below.');
+        return Response::redirect('/manage');
+    }
+
+    private function bulkFail(string $msg, string $returnTo): Response
+    {
+        Flash::set('error', $msg);
+        return Response::redirect($returnTo);
     }
 
     private function notFound(): Response

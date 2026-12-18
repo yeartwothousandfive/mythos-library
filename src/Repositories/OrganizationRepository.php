@@ -19,12 +19,13 @@ final class OrganizationRepository
     /**
      * Summary counts for the Organization hub navigation tabs.
      *
-     * @return array{collections: int, series: int, authors: int, genres: int, tags: int}
+     * @return array{collections: int, smart_shelves: int, series: int, authors: int, genres: int, tags: int}
      */
     public function hubCounts(): array
     {
         return [
             'collections' => $this->countTable('collections'),
+            'smart_shelves' => $this->countTable('smart_shelves'),
             'series' => $this->countTable('series'),
             'authors' => $this->countTable('authors'),
             'genres' => $this->countTable('genres'),

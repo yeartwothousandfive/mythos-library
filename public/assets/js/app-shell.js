@@ -154,4 +154,15 @@
             navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
         });
     }
+
+    // ---- Sync any queued offline reading progress once back online ---------------------------
+    const csrfToken = document.querySelector('meta[name="mythos-csrf"]')?.getAttribute('content') || '';
+    if (window.MythosOffline && csrfToken) {
+        const tryFlush = () => {
+            if (!navigator.onLine) return;
+            window.MythosOffline.flushPendingProgress(csrfToken).catch(() => {});
+        };
+        window.addEventListener('online', tryFlush);
+        window.addEventListener('load', tryFlush);
+    }
 })();

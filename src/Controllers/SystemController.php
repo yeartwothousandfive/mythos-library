@@ -313,6 +313,7 @@ final class SystemController
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),
+            'extraScripts' => ['/assets/js/system-offline.js'],
             'preflight' => $preflight,
             'bookCount' => $bookCount,
             'usedBytes' => $usedBytes,

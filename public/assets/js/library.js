@@ -234,4 +234,203 @@
             }
         });
     }
+
+    // ---- Save Active Filters as Smart Shelf Dialog -------------------------
+    const openSmartBtn = document.getElementById('open-save-smart-shelf');
+    const closeSmartBtn = document.getElementById('close-save-smart-shelf');
+    const smartDialog = document.getElementById('save-smart-shelf-dialog');
+    if (openSmartBtn && smartDialog) {
+        openSmartBtn.addEventListener('click', () => {
+            if (typeof smartDialog.showModal === 'function') smartDialog.showModal();
+            else smartDialog.setAttribute('open', '');
+            document.getElementById('save-smart-name')?.focus();
+        });
+        closeSmartBtn?.addEventListener('click', () => {
+            if (typeof smartDialog.close === 'function') smartDialog.close();
+            else smartDialog.removeAttribute('open');
+        });
+        smartDialog.addEventListener('click', (event) => {
+            if (event.target === smartDialog && typeof smartDialog.close === 'function') smartDialog.close();
+        });
+    }
+
+    // ---- Bulk Selection & Batch Action Bar ---------------------------------
+    const bulkToggleBtn = document.getElementById('bulk-mode-toggle');
+    const bulkBar = document.getElementById('bulk-action-bar');
+    const bulkForm = document.getElementById('bulk-action-form');
+    const bulkHiddenIds = document.getElementById('bulk-hidden-ids');
+    const bulkCountEl = document.getElementById('bulk-selected-count');
+    const bulkSelectAllBtn = document.getElementById('bulk-select-all-btn');
+    const bulkClearBtn = document.getElementById('bulk-clear-btn');
+    const bulkActionSelect = document.getElementById('bulk-action-select');
+    const bulkApplyBtn = document.getElementById('bulk-apply-btn');
+    const bulkTableSelectAll = document.getElementById('bulk-select-all-table');
+    const bulkDeleteDialog = document.getElementById('bulk-delete-dialog');
+    const bulkDeleteCount = document.getElementById('bulk-delete-count');
+    const bulkDeleteConfirm = document.getElementById('bulk-delete-confirm');
+    const bulkDeleteCancel = document.getElementById('bulk-delete-cancel');
+
+    if (bulkToggleBtn && bulkBar && bulkForm) {
+        let bulkMode = false;
+        let confirmedBulkDelete = false;
+        const checkboxes = Array.from(document.querySelectorAll('.bulk-book-checkbox'));
+        const bookItems = Array.from(document.querySelectorAll('[data-book-item]'));
+
+        function selectedIds() {
+            return checkboxes.filter((cb) => cb.checked).map((cb) => cb.value);
+        }
+
+        function syncBulkParamFields() {
+            const action = bulkActionSelect ? bulkActionSelect.value : '';
+            document.querySelectorAll('.bulk-param').forEach((el) => {
+                el.hidden = true;
+            });
+            if (action === 'status') {
+                const el = document.getElementById('bulk-param-status');
+                if (el) el.hidden = false;
+            } else if (action === 'collection_add' || action === 'collection_remove') {
+                const el = document.getElementById('bulk-param-collection');
+                if (el) el.hidden = false;
+            } else if (action === 'series_set') {
+                const el = document.getElementById('bulk-param-series');
+                if (el) el.hidden = false;
+            } else if (action === 'tag_add') {
+                const el = document.getElementById('bulk-param-tags');
+                if (el) el.hidden = false;
+            } else if (action === 'genre_add') {
+                const el = document.getElementById('bulk-param-genres');
+                if (el) el.hidden = false;
+            }
+            updateBulkUi();
+        }
+
+        function updateBulkUi() {
+            const ids = selectedIds();
+            if (bulkCountEl) bulkCountEl.textContent = ids.length + ' selected';
+            if (bulkHiddenIds) {
+                bulkHiddenIds.replaceChildren();
+                for (const id of ids) {
+                    const input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = 'book_ids[]';
+                    input.value = id;
+                    bulkHiddenIds.appendChild(input);
+                }
+            }
+            if (bulkApplyBtn) {
+                const action = bulkActionSelect ? bulkActionSelect.value : '';
+                bulkApplyBtn.disabled = ids.length === 0 || action === '';
+                bulkApplyBtn.classList.toggle('btn-danger', action === 'delete');
+                bulkApplyBtn.classList.toggle('btn-primary', action !== 'delete');
+            }
+            if (bulkTableSelectAll) {
+                bulkTableSelectAll.checked = checkboxes.length > 0 && ids.length === checkboxes.length;
+            }
+            for (const item of bookItems) {
+                const cb = item.querySelector('.bulk-book-checkbox');
+                item.classList.toggle('is-bulk-selected', Boolean(cb && cb.checked));
+            }
+        }
+
+        function setBulkMode(enabled) {
+            bulkMode = enabled;
+            document.body.classList.toggle('is-bulk-mode', enabled);
+            bulkToggleBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+            bulkToggleBtn.classList.toggle('btn-primary', enabled);
+            bulkToggleBtn.classList.toggle('btn-outline', !enabled);
+            bulkBar.hidden = !enabled;
+
+            document.querySelectorAll('.book-select-overlay, .bulk-col').forEach((el) => {
+                el.hidden = !enabled;
+            });
+
+            if (!enabled) {
+                checkboxes.forEach((cb) => { cb.checked = false; });
+                if (bulkActionSelect) bulkActionSelect.value = '';
+                syncBulkParamFields();
+            } else {
+                updateBulkUi();
+            }
+        }
+
+        bulkToggleBtn.addEventListener('click', () => setBulkMode(!bulkMode));
+
+        checkboxes.forEach((cb) => {
+            cb.addEventListener('change', updateBulkUi);
+        });
+
+        // In bulk mode, clicking anywhere on a book card toggles its selection
+        bookItems.forEach((item) => {
+            const link = item.querySelector('.book-card-link');
+            if (!link) return;
+            link.addEventListener('click', (event) => {
+                if (!bulkMode) return;
+                event.preventDefault();
+                const cb = item.querySelector('.bulk-book-checkbox');
+                if (cb) {
+                    cb.checked = !cb.checked;
+                    updateBulkUi();
+                }
+            });
+        });
+
+        bulkSelectAllBtn?.addEventListener('click', () => {
+            checkboxes.forEach((cb) => { cb.checked = true; });
+            updateBulkUi();
+        });
+
+        bulkClearBtn?.addEventListener('click', () => {
+            checkboxes.forEach((cb) => { cb.checked = false; });
+            updateBulkUi();
+        });
+
+        bulkTableSelectAll?.addEventListener('change', () => {
+            const checked = bulkTableSelectAll.checked;
+            checkboxes.forEach((cb) => { cb.checked = checked; });
+            updateBulkUi();
+        });
+
+        bulkActionSelect?.addEventListener('change', syncBulkParamFields);
+
+        bulkForm.addEventListener('submit', (event) => {
+            const ids = selectedIds();
+            const action = bulkActionSelect ? bulkActionSelect.value : '';
+            if (ids.length === 0 || action === '') {
+                event.preventDefault();
+                return;
+            }
+            if (action === 'delete' && !confirmedBulkDelete && bulkDeleteDialog) {
+                event.preventDefault();
+                if (bulkDeleteCount) {
+                    bulkDeleteCount.textContent = ids.length + ' book' + (ids.length === 1 ? '' : 's');
+                }
+                if (typeof bulkDeleteDialog.showModal === 'function') bulkDeleteDialog.showModal();
+                else bulkDeleteDialog.setAttribute('open', '');
+            }
+        });
+
+        bulkDeleteCancel?.addEventListener('click', () => {
+            if (typeof bulkDeleteDialog?.close === 'function') bulkDeleteDialog.close();
+            else bulkDeleteDialog?.removeAttribute('open');
+        });
+
+        bulkDeleteConfirm?.addEventListener('click', () => {
+            confirmedBulkDelete = true;
+            if (typeof bulkDeleteDialog?.close === 'function') bulkDeleteDialog.close();
+            bulkForm.submit();
+        });
+    }
+
+    // ---- Show "Offline" badges on books pinned in this browser's IndexedDB ---
+    if (window.MythosOffline && window.MythosOffline.isSupported()) {
+        window.MythosOffline.getPinnedBookIds().then((pinnedIds) => {
+            if (!pinnedIds || pinnedIds.size === 0) return;
+            document.querySelectorAll('[data-offline-badge]').forEach((badge) => {
+                const bid = Number(badge.getAttribute('data-offline-badge') || '0');
+                if (pinnedIds.has(bid)) {
+                    badge.hidden = false;
+                }
+            });
+        }).catch(() => {});
+    }
 })();

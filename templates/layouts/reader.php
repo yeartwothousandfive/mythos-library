@@ -23,6 +23,7 @@
     <link rel="stylesheet" href="/assets/css/reader.css">
     <script src="/assets/js/theme.js" defer></script>
     <script src="/assets/js/session-guard.js" defer></script>
+    <script src="/assets/js/offline-store.js" defer></script>
     <script type="module" src="/assets/js/reader/app.js"></script>
 </head>
 <body class="reader-body">

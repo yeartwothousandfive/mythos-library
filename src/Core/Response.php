@@ -129,6 +129,23 @@ final class Response
             . "frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
     }
 
+    /**
+     * Content-Security-Policy for /manage Upload Studio:
+     * Keeps style-src strict ('self') while allowing same-origin PDF.js Web Worker + WASM
+     * so the browser can render page 1 of uploaded PDFs into cover thumbnails client-side.
+     */
+    public static function manageContentSecurityPolicy(): string
+    {
+        $connectSrc = "'self' blob: data:";
+        if (self::$extraConnectSrc !== null) {
+            $connectSrc .= ' ' . self::$extraConnectSrc;
+        }
+
+        return "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
+            . "img-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:; object-src 'none'; "
+            . "connect-src {$connectSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+    }
+
     public function status(): int
     {
         return $this->status;

@@ -14,6 +14,7 @@ use Mythos\Core\View;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\SmartShelfRepository;
 use Mythos\Services\FileValidator;
 use Throwable;
 
@@ -24,16 +25,19 @@ final class LibraryController
     private View $view;
     private ?ReadingRepository $reading;
     private ?OrganizationRepository $org;
+    private ?SmartShelfRepository $smartShelves;
 
     public function __construct(
         Config $config,
         BookRepository $books,
         View $view,
         ?ReadingRepository $reading = null,
-        ?OrganizationRepository $org = null
+        ?OrganizationRepository $org = null,
+        ?SmartShelfRepository $smartShelves = null
     ) {
         $this->reading = $reading;
         $this->org = $org;
+        $this->smartShelves = $smartShelves;
         $this->config = $config;
         $this->books = $books;
         $this->view = $view;
@@ -100,6 +104,22 @@ final class LibraryController
             }
         }
 
+        $smartShelfLinks = [];
+        if ($this->smartShelves !== null) {
+            try {
+                $smartShelfLinks = $this->smartShelves->listQuickLinks();
+            } catch (Throwable) {
+                $smartShelfLinks = [];
+            }
+        }
+
+        $seriesNames = [];
+        try {
+            $seriesNames = $this->books->listSeriesNames();
+        } catch (Throwable) {
+            $seriesNames = [];
+        }
+
         $html = $this->view->render('library/index', [
             'pageTitle' => 'Bookshelf — Mythos Library',
             'activeNav' => 'library',
@@ -118,6 +138,8 @@ final class LibraryController
             'activeFilterChips' => $activeFilterChips,
             'advancedFilterCount' => $advancedFilterCount,
             'facets' => $facets,
+            'smartShelves' => $smartShelfLinks,
+            'seriesNames' => $seriesNames,
             'currentQueryString' => $this->buildQueryString($filters, $querySort !== null && $querySort !== '' ? $sort : null),
             'progressByBook' => $progressByBook,
             'continueReading' => $continueReading,

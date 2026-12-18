@@ -105,6 +105,22 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                    download>
                     Download <?= $e(strtoupper((string) $primaryFile['format'])) ?>
                 </a>
+                <?php if ($readFile !== null && (string) $readFile['format'] !== 'cbr'): ?>
+                    <button type="button"
+                            id="offline-pin-btn"
+                            class="btn btn-outline btn-full offline-pin-btn"
+                            data-book-id="<?= $e((string) $bookId) ?>"
+                            data-file-id="<?= $e((string) $readFile['id']) ?>"
+                            data-book-title="<?= $e((string) $book['title']) ?>"
+                            data-book-format="<?= $e((string) $readFile['format']) ?>"
+                            data-book-filename="<?= $e((string) $readFile['original_filename']) ?>"
+                            aria-pressed="false"
+                            hidden>
+                        <?= Icons::svg('cloud-download', 'icon icon-sm') ?>
+                        <span data-offline-label>Pin Offline</span>
+                    </button>
+                    <p id="offline-pin-status" class="field-hint offline-pin-status" hidden></p>
+                <?php endif; ?>
             <?php endif; ?>
             <a href="/books/<?= $e((string) $bookId) ?>/edit" class="btn btn-ghost btn-full">Edit Details &amp; Cover</a>
         </div>

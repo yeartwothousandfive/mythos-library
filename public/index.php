@@ -26,6 +26,7 @@ use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\SmartShelfRepository;
 use Mythos\Repositories\StatsRepository;
 use Mythos\Storage\StorageFactory;
 
@@ -69,15 +70,16 @@ try {
     $bookRepository = new BookRepository($pdo);
     $readingRepository = new ReadingRepository($pdo);
     $orgRepository = new OrganizationRepository($pdo);
+    $smartShelfRepository = new SmartShelfRepository($pdo);
     $annotationRepository = new AnnotationRepository($pdo);
     $statsRepository = new StatsRepository($pdo);
 
     $authController = new AuthController($config, $auth, $view);
-    $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository);
+    $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository, $smartShelfRepository);
     $bookController = new BookController($config, $bookRepository, $storage, $view, $readingRepository, $orgRepository, $annotationRepository, $statsRepository);
     $uploadController = new UploadController($config, $bookRepository, $storage);
     $readerController = new ReaderController($config, $bookRepository, $readingRepository, $storage, $view, $annotationRepository);
-    $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository);
+    $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository, $smartShelfRepository);
     $annotationController = new AnnotationController($config, $bookRepository, $annotationRepository, $view);
     $statsController = new StatsController($config, $bookRepository, $statsRepository, $view);
     $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view);
@@ -111,12 +113,18 @@ try {
     $router->get('/books/{id}/files/{fileId}/download', [$bookController, 'downloadFile'], requireAuth: true);
     $router->post('/books/{id}/files/{fileId}/primary', [$bookController, 'setPrimaryFile'], requireAuth: true);
     $router->post('/books/{id}/files/{fileId}/delete', [$bookController, 'deleteFile'], requireAuth: true);
+    $router->post('/books/bulk', [$bookController, 'bulkAction'], requireAuth: true);
+    $router->post('/api/books/bulk', [$bookController, 'bulkAction'], requireAuth: true);
+    $router->get('/api/metadata/search', [$bookController, 'metadataSearch'], requireAuth: true);
+    $router->get('/api/metadata/cover-preview', [$bookController, 'metadataCoverPreview'], requireAuth: true);
+    $router->post('/share-target', [$bookController, 'shareTargetFallback'], requireAuth: true);
 
-    // Built-in readers & format-specific progress (Phase 3)
+    // Built-in readers & format-specific progress (Phase 3 & Phase 7 Cross-Device Sync)
     $router->get('/reading', [$readerController, 'resume'], requireAuth: true);
     $router->get('/books/{id}/read', [$readerController, 'read'], requireAuth: true);
     $router->get('/books/{id}/files/{fileId}/raw', [$readerController, 'raw'], requireAuth: true);
     $router->get('/api/books/{id}/files/{fileId}/source', [$readerController, 'source'], requireAuth: true);
+    $router->get('/api/books/{id}/progress', [$readerController, 'getProgress'], requireAuth: true);
     $router->post('/api/books/{id}/progress', [$readerController, 'saveProgress'], requireAuth: true);
     $router->post('/api/reader/preferences', [$readerController, 'savePreferences'], requireAuth: true);
 
@@ -153,6 +161,13 @@ try {
     $router->get('/tags', [$orgController, 'tags'], requireAuth: true);
     $router->post('/tags/{id}/edit', [$orgController, 'updateTag'], requireAuth: true);
     $router->post('/tags/{id}/delete', [$orgController, 'deleteTag'], requireAuth: true);
+
+    // Smart Shelves (Dynamic Rule-Based Collections — Phase 7)
+    $router->get('/smart-shelves', [$orgController, 'smartShelves'], requireAuth: true);
+    $router->post('/smart-shelves', [$orgController, 'createSmartShelf'], requireAuth: true);
+    $router->get('/smart-shelves/{id}', [$orgController, 'showSmartShelf'], requireAuth: true);
+    $router->post('/smart-shelves/{id}/edit', [$orgController, 'updateSmartShelf'], requireAuth: true);
+    $router->post('/smart-shelves/{id}/delete', [$orgController, 'deleteSmartShelf'], requireAuth: true);
 
     $router->get('/api/search', [$orgController, 'quickSearch'], requireAuth: true);
 

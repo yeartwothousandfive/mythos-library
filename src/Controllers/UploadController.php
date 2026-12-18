@@ -284,6 +284,28 @@ final class UploadController
             } catch (Throwable $e) {
                 error_log('[Mythos Cover Store] ' . $e->getMessage());
             }
+        } elseif (!empty($body['cover_data_base64']) && is_string($body['cover_data_base64'])) {
+            // Optional client-side rendered cover (e.g. PDF page 1 rendered via PDF.js in the browser)
+            $rawB64 = trim($body['cover_data_base64']);
+            if (str_contains($rawB64, ',')) {
+                $rawB64 = substr($rawB64, strpos($rawB64, ',') + 1);
+            }
+            $maxCoverBytes = $this->config->maxCoverBytes();
+            if ($rawB64 !== '' && strlen($rawB64) <= (int) ceil($maxCoverBytes * 1.4)) {
+                $decodedCover = base64_decode($rawB64, true);
+                if (is_string($decodedCover) && $decodedCover !== '') {
+                    $coverCheck = FileValidator::validateCoverImage($decodedCover, $maxCoverBytes);
+                    if ($coverCheck['ok'] && isset($coverCheck['mime'], $coverCheck['ext'])) {
+                        $candidateCoverKey = FileValidator::generateStorageKey('covers', (string) $coverCheck['ext']);
+                        try {
+                            $this->storage->putObject($candidateCoverKey, $decodedCover, (string) $coverCheck['mime']);
+                            $coverStorageKey = $candidateCoverKey;
+                        } catch (Throwable $e) {
+                            error_log('[Mythos Client Cover Store] ' . $e->getMessage());
+                        }
+                    }
+                }
+            }
         }
 
         // Merge user overrides (if supplied in single-book upload form) with extracted metadata

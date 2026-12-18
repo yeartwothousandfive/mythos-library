@@ -60,6 +60,75 @@ final class ReadingRepository
     }
 
     /**
+     * Saved progress for a single book + format, or null if none yet.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function progressForBookFormat(int $bookId, string $format): ?array
+    {
+        if (!in_array($format, self::FORMATS, true)) {
+            return null;
+        }
+        $all = $this->progressForBook($bookId);
+        return $all[$format] ?? null;
+    }
+
+    /**
+     * Conflict-safe cross-device progress save.
+     *
+     * When $baseUpdatedAt is supplied and $force is false, checks whether another device saved
+     * a strictly newer position since this client last synced. If so, does not overwrite and
+     * returns `conflict => true` with the latest `server_progress` so the reader can prompt to jump.
+     *
+     * @param array<string, mixed> $position
+     * @return array{ok: bool, conflict: bool, updated_at: ?string, server_progress: ?array<string, mixed>}
+     */
+    public function saveProgressWithSync(
+        int $bookId,
+        ?int $fileId,
+        string $format,
+        array $position,
+        ?string $locationLabel,
+        ?float $percent,
+        ?string $baseUpdatedAt = null,
+        bool $force = false
+    ): array {
+        if (!in_array($format, self::FORMATS, true)) {
+            return ['ok' => false, 'conflict' => false, 'updated_at' => null, 'server_progress' => null];
+        }
+
+        if (!$force && $baseUpdatedAt !== null && trim($baseUpdatedAt) !== '') {
+            $current = $this->progressForBookFormat($bookId, $format);
+            if ($current !== null) {
+                $serverUpdated = (string) ($current['updated_at'] ?? '');
+                $serverTs = strtotime($serverUpdated . ' UTC');
+                $baseTs = strtotime(trim($baseUpdatedAt) . ' UTC');
+                if ($serverTs !== false && $baseTs !== false && $serverTs > $baseTs) {
+                    return [
+                        'ok' => false,
+                        'conflict' => true,
+                        'updated_at' => $serverUpdated,
+                        'server_progress' => $current,
+                    ];
+                }
+            }
+        }
+
+        $saved = $this->saveProgress($bookId, $fileId, $format, $position, $locationLabel, $percent);
+        if (!$saved) {
+            return ['ok' => false, 'conflict' => false, 'updated_at' => null, 'server_progress' => null];
+        }
+
+        $latest = $this->progressForBookFormat($bookId, $format);
+        return [
+            'ok' => true,
+            'conflict' => false,
+            'updated_at' => $latest !== null ? (string) ($latest['updated_at'] ?? gmdate('Y-m-d H:i:s')) : gmdate('Y-m-d H:i:s'),
+            'server_progress' => $latest,
+        ];
+    }
+
+    /**
      * Saves (inserts or updates) the position for a book + format and bumps "last opened".
      *
      * @param array<string, mixed> $position

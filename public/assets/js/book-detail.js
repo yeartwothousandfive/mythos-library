@@ -134,6 +134,293 @@
             if (coverPlaceholder) {
                 coverPlaceholder.hidden = true;
             }
+            const remoteCoverInput = document.getElementById('field-remote-cover-url');
+            const remoteCoverBadge = document.getElementById('remote-cover-badge');
+            if (remoteCoverInput) remoteCoverInput.value = '';
+            if (remoteCoverBadge) remoteCoverBadge.hidden = true;
+        });
+    }
+
+    // 5. Online Metadata & Cover Lookup on Edit Book page (Open Library & Google Books)
+    const lookupStudio = document.getElementById('metadata-lookup-studio');
+    if (lookupStudio) {
+        const queryInput = document.getElementById('metadata-lookup-query');
+        const providerSelect = document.getElementById('metadata-lookup-provider');
+        const searchBtn = document.getElementById('metadata-lookup-btn');
+        const statusEl = document.getElementById('metadata-lookup-status');
+        const resultsEl = document.getElementById('metadata-lookup-results');
+        const remoteCoverInput = document.getElementById('field-remote-cover-url');
+        const remoteCoverBadge = document.getElementById('remote-cover-badge');
+        const clearRemoteCoverBtn = document.getElementById('clear-remote-cover-btn');
+        const originalCoverSrc = coverImg ? coverImg.getAttribute('src') || '' : '';
+        const originalCoverHidden = coverImg ? coverImg.hidden : true;
+
+        function setLookupStatus(text, isError = false) {
+            if (!statusEl) return;
+            statusEl.textContent = text;
+            statusEl.hidden = !text;
+            statusEl.classList.toggle('is-error', isError);
+        }
+
+        function setFieldValue(id, value, onlyIfEmpty) {
+            const el = document.getElementById(id);
+            if (!el || !value) return;
+            if (onlyIfEmpty && el.value.trim() !== '') return;
+            el.value = value;
+        }
+
+        function applyCandidate(item, onlyMissing) {
+            setFieldValue('field-title', item.title || '', onlyMissing);
+            setFieldValue('field-subtitle', item.subtitle || '', onlyMissing);
+            if (Array.isArray(item.authors) && item.authors.length > 0) {
+                setFieldValue('field-authors', item.authors.join(', '), onlyMissing);
+            }
+            setFieldValue('field-publisher', item.publisher || '', onlyMissing);
+            setFieldValue('field-pubdate', item.publication_date || '', onlyMissing);
+            setFieldValue('field-language', item.language || '', onlyMissing);
+            setFieldValue('field-isbn', item.isbn || '', onlyMissing);
+            if (Array.isArray(item.genres) && item.genres.length > 0) {
+                setFieldValue('field-genres', item.genres.join(', '), onlyMissing);
+            }
+            setFieldValue('field-description', item.description || '', onlyMissing);
+
+            const hasExistingCover = !originalCoverHidden && originalCoverSrc !== '';
+            if (item.cover_url && item.cover_preview_url && (!onlyMissing || !hasExistingCover)) {
+                if (remoteCoverInput) remoteCoverInput.value = item.cover_url;
+                if (coverImg) {
+                    coverImg.src = item.cover_preview_url;
+                    coverImg.hidden = false;
+                }
+                if (coverPlaceholder) coverPlaceholder.hidden = true;
+                if (remoteCoverBadge) remoteCoverBadge.hidden = false;
+                const removeCoverCheckbox = document.querySelector('input[name="remove_cover"]');
+                if (removeCoverCheckbox) removeCoverCheckbox.checked = false;
+            }
+
+            setLookupStatus(
+                (onlyMissing ? 'Filled missing fields' : 'Applied metadata')
+                + ' from "' + (item.title || 'match') + '" (' + (item.source || 'Online') + '). Review and click Save Changes.'
+            );
+        }
+
+        if (clearRemoteCoverBtn) {
+            clearRemoteCoverBtn.addEventListener('click', () => {
+                if (remoteCoverInput) remoteCoverInput.value = '';
+                if (remoteCoverBadge) remoteCoverBadge.hidden = true;
+                if (coverImg) {
+                    coverImg.src = originalCoverSrc;
+                    coverImg.hidden = originalCoverHidden;
+                }
+                if (coverPlaceholder && originalCoverHidden) {
+                    coverPlaceholder.hidden = false;
+                }
+            });
+        }
+
+        async function runMetadataSearch() {
+            const q = queryInput ? queryInput.value.trim() : '';
+            const provider = providerSelect ? providerSelect.value : 'all';
+            if (q.length < 2) {
+                setLookupStatus('Enter at least 2 characters (ISBN, title, or author).', true);
+                return;
+            }
+
+            if (searchBtn) searchBtn.disabled = true;
+            setLookupStatus('Searching Open Library & Google Books…');
+            if (resultsEl) {
+                resultsEl.replaceChildren();
+                resultsEl.hidden = true;
+            }
+
+            try {
+                const url = '/api/metadata/search?q=' + encodeURIComponent(q) + '&provider=' + encodeURIComponent(provider);
+                const response = await fetch(url, {
+                    headers: { Accept: 'application/json', 'X-Requested-With': 'fetch' },
+                    credentials: 'same-origin',
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(data.error || 'Metadata lookup failed (HTTP ' + response.status + ').');
+                }
+
+                const items = Array.isArray(data.results) ? data.results : [];
+                if (items.length === 0) {
+                    const warn = Array.isArray(data.warnings) && data.warnings.length > 0
+                        ? ' (' + data.warnings.join('; ') + ')'
+                        : '';
+                    setLookupStatus('No matches found. Try searching with just the title or ISBN.' + warn);
+                    return;
+                }
+
+                setLookupStatus('Found ' + items.length + ' match' + (items.length === 1 ? '' : 'es') + '. Choose one to fill this form:');
+
+                if (resultsEl) {
+                    for (const item of items) {
+                        const card = document.createElement('article');
+                        card.className = 'metadata-result-card';
+
+                        const thumbWrap = document.createElement('div');
+                        thumbWrap.className = 'metadata-result-thumb';
+                        if (item.cover_preview_url) {
+                            const img = document.createElement('img');
+                            img.src = item.cover_preview_url;
+                            img.alt = '';
+                            img.loading = 'lazy';
+                            img.addEventListener('error', () => {
+                                img.remove();
+                            });
+                            thumbWrap.appendChild(img);
+                        } else {
+                            const fb = document.createElement('span');
+                            fb.className = 'metadata-result-thumb-empty';
+                            fb.textContent = (item.title || '?').slice(0, 1).toUpperCase();
+                            thumbWrap.appendChild(fb);
+                        }
+
+                        const infoWrap = document.createElement('div');
+                        infoWrap.className = 'metadata-result-info';
+
+                        const titleEl = document.createElement('h3');
+                        titleEl.className = 'metadata-result-title';
+                        titleEl.textContent = item.title || 'Untitled';
+                        infoWrap.appendChild(titleEl);
+
+                        const metaParts = [];
+                        if (Array.isArray(item.authors) && item.authors.length > 0) metaParts.push(item.authors.join(', '));
+                        if (item.publisher) metaParts.push(item.publisher);
+                        if (item.publication_date) metaParts.push(item.publication_date);
+                        if (item.isbn) metaParts.push('ISBN ' + item.isbn);
+
+                        if (metaParts.length > 0) {
+                            const metaEl = document.createElement('p');
+                            metaEl.className = 'metadata-result-meta';
+                            metaEl.textContent = metaParts.join(' · ');
+                            infoWrap.appendChild(metaEl);
+                        }
+
+                        if (item.description) {
+                            const descEl = document.createElement('p');
+                            descEl.className = 'metadata-result-desc';
+                            descEl.textContent = item.description.slice(0, 180) + (item.description.length > 180 ? '…' : '');
+                            infoWrap.appendChild(descEl);
+                        }
+
+                        const actionsRow = document.createElement('div');
+                        actionsRow.className = 'metadata-result-actions';
+
+                        const sourceBadge = document.createElement('span');
+                        sourceBadge.className = 'format-badge';
+                        sourceBadge.textContent = item.source || 'Online';
+
+                        const fillMissingBtn = document.createElement('button');
+                        fillMissingBtn.type = 'button';
+                        fillMissingBtn.className = 'btn btn-outline btn-sm';
+                        fillMissingBtn.textContent = 'Fill Missing';
+                        fillMissingBtn.addEventListener('click', () => applyCandidate(item, true));
+
+                        const applyAllBtn = document.createElement('button');
+                        applyAllBtn.type = 'button';
+                        applyAllBtn.className = 'btn btn-primary btn-sm';
+                        applyAllBtn.textContent = 'Apply All';
+                        applyAllBtn.addEventListener('click', () => applyCandidate(item, false));
+
+                        actionsRow.append(sourceBadge, fillMissingBtn, applyAllBtn);
+                        infoWrap.appendChild(actionsRow);
+
+                        card.append(thumbWrap, infoWrap);
+                        resultsEl.appendChild(card);
+                    }
+                    resultsEl.hidden = false;
+                }
+            } catch (err) {
+                setLookupStatus(err instanceof Error ? err.message : 'Lookup failed.', true);
+            } finally {
+                if (searchBtn) searchBtn.disabled = false;
+            }
+        }
+
+        searchBtn?.addEventListener('click', runMetadataSearch);
+        queryInput?.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                runMetadataSearch();
+            }
+        });
+    }
+
+    // 6. Opt-In Offline Book Pinning on Book Detail page (IndexedDB)
+    const pinBtn = document.getElementById('offline-pin-btn');
+    const pinStatus = document.getElementById('offline-pin-status');
+    if (pinBtn && window.MythosOffline && window.MythosOffline.isSupported()) {
+        const bookId = Number(pinBtn.getAttribute('data-book-id') || '0');
+        const fileId = Number(pinBtn.getAttribute('data-file-id') || '0');
+        const title = pinBtn.getAttribute('data-book-title') || 'Book';
+        const format = pinBtn.getAttribute('data-book-format') || '';
+        const filename = pinBtn.getAttribute('data-book-filename') || 'book';
+        const labelEl = pinBtn.querySelector('[data-offline-label]');
+
+        let pinned = false;
+        let busy = false;
+
+        function renderPinButton() {
+            pinBtn.hidden = false;
+            pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+            pinBtn.classList.toggle('is-pinned', pinned);
+            if (labelEl) {
+                labelEl.textContent = pinned ? 'Pinned Offline ✓ (Remove)' : 'Pin Offline';
+            }
+        }
+
+        function setPinStatus(text, isError = false) {
+            if (!pinStatus) return;
+            pinStatus.textContent = text;
+            pinStatus.hidden = !text;
+            pinStatus.classList.toggle('is-error', isError);
+        }
+
+        window.MythosOffline.isPinned(bookId, fileId).then((res) => {
+            pinned = Boolean(res);
+            renderPinButton();
+            if (pinned) {
+                setPinStatus('Saved in this browser for instant & offline reading.');
+            }
+        });
+
+        pinBtn.addEventListener('click', async () => {
+            if (busy || bookId <= 0 || fileId <= 0) return;
+            busy = true;
+            pinBtn.disabled = true;
+
+            try {
+                if (pinned) {
+                    await window.MythosOffline.unpinBook(bookId, fileId);
+                    pinned = false;
+                    renderPinButton();
+                    setPinStatus('Removed from offline storage on this device.');
+                } else {
+                    if (labelEl) labelEl.textContent = 'Downloading… 0%';
+                    setPinStatus('Caching book privately in this browser…');
+                    await window.MythosOffline.pinBook({
+                        bookId,
+                        fileId,
+                        title,
+                        format,
+                        filename,
+                        onProgress: (pct) => {
+                            if (labelEl) labelEl.textContent = 'Downloading… ' + pct + '%';
+                        },
+                    });
+                    pinned = true;
+                    renderPinButton();
+                    setPinStatus('Pinned offline! Opens instantly and works if your connection drops.');
+                }
+            } catch (err) {
+                renderPinButton();
+                setPinStatus(err instanceof Error ? err.message : 'Offline cache failed.', true);
+            } finally {
+                busy = false;
+                pinBtn.disabled = false;
+            }
         });
     }
 })();

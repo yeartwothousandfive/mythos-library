@@ -97,6 +97,18 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_
     <!-- Subtle transient toast feedback -->
     <div class="reader-toast" id="reader-toast" role="status" aria-live="polite" hidden></div>
 
+    <!-- Cross-device resume banner (shown when another device saved a newer position) -->
+    <div class="reader-sync-banner" id="reader-sync-banner" role="status" aria-live="polite" hidden>
+        <div class="reader-sync-text">
+            <strong>Newer position from another device</strong>
+            <span id="reader-sync-detail"></span>
+        </div>
+        <div class="reader-sync-actions">
+            <button type="button" class="reader-pill reader-pill-primary" id="reader-sync-jump">Jump to Latest</button>
+            <button type="button" class="reader-pill" id="reader-sync-keep">Keep Here</button>
+        </div>
+    </div>
+
     <!-- Loading / error states -->
     <div class="reader-status" id="reader-loading" role="status" aria-live="polite">
         <div class="reader-spinner" aria-hidden="true"></div>

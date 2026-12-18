@@ -31,6 +31,7 @@ $backHref = $backHref ?? null;
     <link rel="stylesheet" href="/assets/css/shell.css">
     <script src="/assets/js/theme.js" defer></script>
     <script src="/assets/js/session-guard.js" defer></script>
+    <script src="/assets/js/offline-store.js" defer></script>
     <script src="/assets/js/app-shell.js" defer></script>
     <?php foreach (($extraScripts ?? []) as $scriptSrc): ?>
         <script src="<?= $e($scriptSrc) ?>" defer></script>
@@ -150,6 +151,12 @@ $backHref = $backHref ?? null;
                     <a href="/collections" class="sheet-item">
                         <span class="sheet-item-icon"><?= Icons::svg('folder') ?></span>
                         <span class="sheet-item-text">Collections</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/smart-shelves" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('sparkles') ?></span>
+                        <span class="sheet-item-text">Smart Shelves</span>
                     </a>
                 </li>
                 <li>

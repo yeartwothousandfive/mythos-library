@@ -270,7 +270,32 @@ final class ReaderController
     }
 
     /**
-     * POST /api/books/{id}/progress — saves the reading position for one format.
+     * GET /api/books/{id}/progress[?format={format}] — returns the latest saved position for cross-device resume.
+     *
+     * @param array<string, string> $params
+     */
+    public function getProgress(Request $request, array $params): Response
+    {
+        $bookId = $this->parseId($params['id'] ?? null);
+        $book = $bookId !== null ? $this->books->findBookById($bookId) : null;
+        if ($book === null) {
+            return Response::json(['error' => 'Book not found.'], 404);
+        }
+
+        $format = strtolower(trim((string) ($request->query('format') ?? '')));
+        if ($format !== '') {
+            if (!in_array($format, ReadingRepository::FORMATS, true)) {
+                return Response::json(['error' => 'Unknown format.'], 422);
+            }
+            $progress = $this->reading->progressForBookFormat($bookId, $format);
+            return Response::json(['ok' => true, 'progress' => $progress]);
+        }
+
+        return Response::json(['ok' => true, 'progress_by_format' => $this->reading->progressForBook($bookId)]);
+    }
+
+    /**
+     * POST /api/books/{id}/progress — saves the reading position for one format with cross-device conflict protection.
      *
      * @param array<string, string> $params
      */
@@ -310,21 +335,38 @@ final class ReaderController
 
         $label = isset($body['label']) && is_string($body['label']) ? trim($body['label']) : null;
         $percent = isset($body['percent']) && is_numeric($body['percent']) ? (float) $body['percent'] : null;
+        $baseUpdatedAt = isset($body['base_updated_at']) && is_string($body['base_updated_at'])
+            ? trim($body['base_updated_at'])
+            : null;
+        $force = !empty($body['force']);
 
-        $saved = $this->reading->saveProgress(
+        $result = $this->reading->saveProgressWithSync(
             (int) $book['id'],
             $fileId,
             $format,
             $position,
             $label !== '' ? $label : null,
-            $percent
+            $percent,
+            $baseUpdatedAt !== '' ? $baseUpdatedAt : null,
+            $force
         );
 
-        if (!$saved) {
+        if ($result['conflict']) {
+            return Response::json([
+                'ok' => false,
+                'conflict' => true,
+                'server_progress' => $result['server_progress'],
+            ], 409);
+        }
+
+        if (!$result['ok']) {
             return Response::json(['error' => 'Reading position was rejected.'], 422);
         }
 
-        return Response::json(['ok' => true]);
+        return Response::json([
+            'ok' => true,
+            'updated_at' => $result['updated_at'],
+        ]);
     }
 
     /**

@@ -880,6 +880,173 @@ final class BookRepository
         return $stmt !== false ? (int) $stmt->fetchColumn() : 0;
     }
 
+    /**
+     * Bulk-updates reading status for multiple books (preserves started_at / finished_at semantics).
+     *
+     * @param list<int> $bookIds
+     */
+    public function bulkUpdateStatus(array $bookIds, string $status): int
+    {
+        $ids = self::normalizeIdList($bookIds);
+        if ($ids === []) {
+            return 0;
+        }
+        $normalized = FileValidator::normalizeReadingStatus($status);
+        $updated = 0;
+        foreach ($ids as $id) {
+            if ($this->updateReadingStatus($id, $normalized)) {
+                $updated++;
+            }
+        }
+        return $updated;
+    }
+
+    /**
+     * Bulk-sets or clears favorite status on multiple books.
+     *
+     * @param list<int> $bookIds
+     */
+    public function bulkSetFavorite(array $bookIds, bool $favorite): int
+    {
+        $ids = self::normalizeIdList($bookIds);
+        if ($ids === []) {
+            return 0;
+        }
+        $now = gmdate('Y-m-d H:i:s');
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $this->pdo->prepare(
+            "UPDATE `books`
+             SET is_favorite = ?, favorited_at = ?, updated_at = ?
+             WHERE id IN ({$placeholders})"
+        );
+        $params = [$favorite ? 1 : 0, $favorite ? $now : null, $now, ...$ids];
+        $stmt->execute($params);
+        return $stmt->rowCount();
+    }
+
+    /**
+     * Bulk-assigns (or clears when empty) a series on multiple books.
+     *
+     * @param list<int> $bookIds
+     */
+    public function bulkSetSeries(array $bookIds, ?string $seriesName): int
+    {
+        $ids = self::normalizeIdList($bookIds);
+        if ($ids === []) {
+            return 0;
+        }
+        $cleanName = $seriesName !== null ? mb_substr(trim($seriesName), 0, 255, 'UTF-8') : '';
+        $seriesId = $cleanName !== '' ? $this->findOrCreateNamed('series', $cleanName) : null;
+        $now = gmdate('Y-m-d H:i:s');
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $this->pdo->prepare(
+            "UPDATE `books`
+             SET series_id = ?, updated_at = ?
+             WHERE id IN ({$placeholders})"
+        );
+        $stmt->execute([$seriesId, $now, ...$ids]);
+        return $stmt->rowCount();
+    }
+
+    /**
+     * Bulk-adds tags to multiple books (idempotent, never removes existing tags).
+     *
+     * @param list<int> $bookIds
+     * @param list<string> $tagNames
+     */
+    public function bulkAddTags(array $bookIds, array $tagNames): int
+    {
+        return $this->bulkAttachNamedRelation($bookIds, $tagNames, 'tags', 'book_tags', 'tag_id');
+    }
+
+    /**
+     * Bulk-adds genres to multiple books (idempotent, never removes existing genres).
+     *
+     * @param list<int> $bookIds
+     * @param list<string> $genreNames
+     */
+    public function bulkAddGenres(array $bookIds, array $genreNames): int
+    {
+        return $this->bulkAttachNamedRelation($bookIds, $genreNames, 'genres', 'book_genres', 'genre_id');
+    }
+
+    /**
+     * @param list<int> $bookIds
+     * @param list<string> $names
+     */
+    private function bulkAttachNamedRelation(
+        array $bookIds,
+        array $names,
+        string $entityTable,
+        string $pivotTable,
+        string $fkColumn
+    ): int {
+        $ids = self::normalizeIdList($bookIds);
+        if ($ids === []) {
+            return 0;
+        }
+
+        $entityIds = [];
+        $seen = [];
+        foreach ($names as $raw) {
+            $clean = mb_substr(trim($raw), 0, 120, 'UTF-8');
+            if ($clean === '' || isset($seen[mb_strtolower($clean, 'UTF-8')])) {
+                continue;
+            }
+            $seen[mb_strtolower($clean, 'UTF-8')] = true;
+            $entityIds[] = $this->findOrCreateNamed($entityTable, $clean);
+        }
+        if ($entityIds === []) {
+            return 0;
+        }
+
+        // Verify existing book IDs
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $checkBooks = $this->pdo->prepare("SELECT id FROM `books` WHERE id IN ({$placeholders})");
+        $checkBooks->execute($ids);
+        $validBookIds = array_map(static fn (mixed $v): int => (int) $v, $checkBooks->fetchAll(PDO::FETCH_COLUMN));
+        if ($validBookIds === []) {
+            return 0;
+        }
+
+        $existsStmt = $this->pdo->prepare(
+            "SELECT 1 FROM `{$pivotTable}` WHERE book_id = ? AND `{$fkColumn}` = ? LIMIT 1"
+        );
+        $insertStmt = $this->pdo->prepare(
+            "INSERT INTO `{$pivotTable}` (book_id, `{$fkColumn}`) VALUES (?, ?)"
+        );
+
+        foreach ($validBookIds as $bid) {
+            foreach ($entityIds as $eid) {
+                $existsStmt->execute([$bid, $eid]);
+                if ($existsStmt->fetchColumn() === false) {
+                    $insertStmt->execute([$bid, $eid]);
+                }
+            }
+        }
+
+        return count($validBookIds);
+    }
+
+    /**
+     * @param list<int> $bookIds
+     * @return list<int>
+     */
+    private static function normalizeIdList(array $bookIds): array
+    {
+        $unique = [];
+        foreach ($bookIds as $id) {
+            $val = (int) $id;
+            if ($val > 0) {
+                $unique[$val] = $val;
+            }
+            if (count($unique) >= 500) {
+                break;
+            }
+        }
+        return array_values($unique);
+    }
+
     public function getSetting(string $key, string $default = ''): string
     {
         try {

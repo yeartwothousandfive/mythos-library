@@ -1449,3 +1449,48 @@ html.reader-html,
         transition-duration: 0.01ms !important;
     }
 }
+
+
+/* Phase 7 — Cross-Device Resume Sync Banner */
+.reader-sync-banner {
+    position: fixed;
+    top: calc(56px + env(safe-area-inset-top, 0px) + 0.5rem);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 35;
+    width: min(520px, calc(100vw - 1.5rem));
+    padding: 0.75rem 0.95rem;
+    border-radius: 12px;
+    background: var(--r-bar-bg, #1c202a);
+    border: 1px solid var(--r-border, rgba(255, 255, 255, 0.16));
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    color: var(--r-fg, #eeeae1);
+}
+
+.reader-sync-banner[hidden] {
+    display: none;
+}
+
+.reader-sync-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    font-size: 0.84rem;
+    line-height: 1.3;
+}
+
+.reader-sync-text span {
+    font-size: 0.76rem;
+    color: var(--r-muted, #9aa0ae);
+}
+
+.reader-sync-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}

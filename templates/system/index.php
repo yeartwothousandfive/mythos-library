@@ -372,3 +372,40 @@ $overallClass = match ($overall) {
         <p class="muted-text">Click <strong>Run Storage Audit</strong> to compare database references with live storage objects.</p>
     <?php endif; ?>
 </section>
+
+<!-- Offline Device Storage (This Browser Only — Opt-In IndexedDB Cache) -->
+<section class="card system-panel" id="offline-storage-panel" aria-labelledby="offline-storage-heading">
+    <div class="system-panel-head">
+        <div>
+            <h2 id="offline-storage-heading" class="section-heading">Offline Device Storage (This Browser)</h2>
+            <p class="muted-text">
+                Books are only stored locally on this device when you explicitly tap <strong>Pin Offline</strong> on a book&rsquo;s page.
+                All routes stay behind your 6-digit PIN session.
+            </p>
+        </div>
+        <div class="page-head-actions">
+            <button type="button" id="clear-offline-data-btn" class="btn btn-danger-outline btn-sm" disabled>
+                <?= Icons::svg('trash', 'icon icon-sm') ?>
+                <span>Clear All Offline Data</span>
+            </button>
+        </div>
+    </div>
+
+    <dl class="system-kv-grid" id="offline-storage-stats">
+        <div>
+            <dt>Pinned Books</dt>
+            <dd id="offline-stat-count">Checking&hellip;</dd>
+        </div>
+        <div>
+            <dt>Local Cache Size</dt>
+            <dd id="offline-stat-size">&mdash;</dd>
+        </div>
+        <div>
+            <dt>Pending Progress Sync</dt>
+            <dd id="offline-stat-pending">&mdash;</dd>
+        </div>
+    </dl>
+
+    <div id="offline-storage-message" class="field-hint mt-sm" hidden></div>
+    <ul id="offline-pinned-list" class="preflight-list mt-1" hidden></ul>
+</section>

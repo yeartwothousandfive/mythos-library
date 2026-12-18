@@ -394,6 +394,9 @@ let saveTimer = 0;
 let lastSavedJson = '';
 let readyToSave = false;
 let sliderDragging = false;
+let lastKnownServerUpdatedAt = typeof info.saved?.updated_at === 'string' ? info.saved.updated_at : null;
+let pendingRemoteProgress = null;
+let syncCheckInFlight = false;
 
 function percentText(fraction) {
     return `${Math.round(clamp(fraction, 0, 1) * 100)}%`;
@@ -429,7 +432,7 @@ function report({ fraction, position, label, chapter, tocKey, where }) {
     if (readyToSave && position) scheduleSave();
 }
 
-function savePayload() {
+function savePayload(force = false) {
     return {
         _csrf: csrfToken,
         format: info.format,
@@ -437,6 +440,8 @@ function savePayload() {
         position: state.position,
         label: state.label,
         percent: currentPercentNumber(),
+        base_updated_at: lastKnownServerUpdatedAt,
+        force: Boolean(force),
     };
 }
 
@@ -445,15 +450,127 @@ function scheduleSave() {
     saveTimer = window.setTimeout(() => saveProgress(false), 1500);
 }
 
-function saveProgress(useBeacon) {
+function hideSyncBanner() {
+    const banner = $('reader-sync-banner');
+    if (banner) banner.hidden = true;
+    pendingRemoteProgress = null;
+}
+
+function showSyncBanner(remoteProgress) {
+    if (!remoteProgress || !remoteProgress.position) return;
+    pendingRemoteProgress = remoteProgress;
+    const banner = $('reader-sync-banner');
+    const detail = $('reader-sync-detail');
+    if (!banner) return;
+    const pct = typeof remoteProgress.progress_percent === 'number'
+        ? `${Math.round(remoteProgress.progress_percent)}%`
+        : '';
+    const loc = remoteProgress.location_label || '';
+    if (detail) {
+        detail.textContent = [pct, loc].filter(Boolean).join(' · ') || 'Updated on another device';
+    }
+    banner.hidden = false;
+    showChrome(true);
+}
+
+function positionsDifferMeaningfully(remoteProgress) {
+    if (!remoteProgress || !remoteProgress.position) return false;
+    const rPos = remoteProgress.position;
+    const lPos = state.position;
+    if (!lPos) return true;
+    if (typeof rPos.cfi === 'string' && typeof lPos.cfi === 'string') {
+        return rPos.cfi !== lPos.cfi;
+    }
+    if (typeof rPos.page === 'number' && typeof lPos.page === 'number') {
+        return rPos.page !== lPos.page;
+    }
+    if (typeof rPos.index === 'number' && typeof lPos.index === 'number') {
+        return rPos.index !== lPos.index;
+    }
+    if (typeof rPos.paraIndex === 'number' && typeof lPos.paraIndex === 'number') {
+        return Math.abs(rPos.paraIndex - lPos.paraIndex) > 1;
+    }
+    const rPct = typeof remoteProgress.progress_percent === 'number' ? remoteProgress.progress_percent : null;
+    if (rPct !== null) {
+        return Math.abs(rPct - currentPercentNumber()) >= 0.5;
+    }
+    return true;
+}
+
+async function checkRemoteProgress() {
+    if (syncCheckInFlight || !navigator.onLine || !readyToSave) return;
+    syncCheckInFlight = true;
+    try {
+        const res = await fetch(
+            `/api/books/${info.bookId}/progress?format=${encodeURIComponent(info.format)}`,
+            {
+                headers: { Accept: 'application/json', 'X-Requested-With': 'fetch' },
+                credentials: 'same-origin',
+            },
+        );
+        if (res.status === 401) {
+            redirectToLock();
+            return;
+        }
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        const remote = data?.progress || null;
+        if (!remote || !remote.updated_at) return;
+
+        if (!lastKnownServerUpdatedAt || remote.updated_at > lastKnownServerUpdatedAt) {
+            if (positionsDifferMeaningfully(remote)) {
+                showSyncBanner(remote);
+            } else {
+                lastKnownServerUpdatedAt = remote.updated_at;
+            }
+        }
+    } catch {
+        // Ignore offline/network failures cleanly
+    } finally {
+        syncCheckInFlight = false;
+    }
+}
+
+$('reader-sync-jump')?.addEventListener('click', async () => {
+    const remote = pendingRemoteProgress;
+    hideSyncBanner();
+    if (!remote || !remote.position) return;
+    lastKnownServerUpdatedAt = remote.updated_at || lastKnownServerUpdatedAt;
+    lastSavedJson = '';
+    await jumpTo(remote.position);
+    showToast('Jumped to latest device position');
+});
+
+$('reader-sync-keep')?.addEventListener('click', () => {
+    hideSyncBanner();
+    lastSavedJson = '';
+    saveProgress(false, true);
+    showToast('Kept this device position');
+});
+
+function saveProgress(useBeacon, force = false) {
     window.clearTimeout(saveTimer);
     if (!state.position) return;
-    const payload = savePayload();
+    const payload = savePayload(force);
     const json = JSON.stringify(payload);
-    if (json === lastSavedJson) return;
+    if (!force && json === lastSavedJson) return;
     lastSavedJson = json;
 
     const url = `/api/books/${info.bookId}/progress`;
+    if (!navigator.onLine) {
+        window.MythosOffline?.queueProgress({
+            bookId: info.bookId,
+            fileId: info.fileId,
+            format: info.format,
+            position: state.position,
+            label: state.label,
+            percent: currentPercentNumber(),
+            baseUpdatedAt: lastKnownServerUpdatedAt,
+        });
+        lastSavedJson = '';
+        return;
+    }
+
     if (useBeacon && typeof navigator.sendBeacon === 'function') {
         navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }));
         return;
@@ -469,10 +586,31 @@ function saveProgress(useBeacon) {
         credentials: 'same-origin',
         keepalive: true,
         body: json,
-    }).then((response) => {
-        if (response.status === 401) redirectToLock();
+    }).then(async (response) => {
+        if (response.status === 401) {
+            redirectToLock();
+            return;
+        }
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 409 && data?.conflict && data?.server_progress) {
+            lastSavedJson = '';
+            showSyncBanner(data.server_progress);
+            return;
+        }
+        if (response.ok && typeof data?.updated_at === 'string') {
+            lastKnownServerUpdatedAt = data.updated_at;
+        }
     }).catch(() => {
-        lastSavedJson = ''; // retry on the next movement
+        window.MythosOffline?.queueProgress({
+            bookId: info.bookId,
+            fileId: info.fileId,
+            format: info.format,
+            position: state.position,
+            label: state.label,
+            percent: currentPercentNumber(),
+            baseUpdatedAt: lastKnownServerUpdatedAt,
+        });
+        lastSavedJson = ''; // retry on the next movement or reconnect
     });
 }
 
@@ -560,12 +698,24 @@ const flushOnExit = (useBeacon) => {
 
 window.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushOnExit(true);
-    else markActivity();
+    else {
+        markActivity();
+        checkRemoteProgress();
+    }
 }, true);
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushOnExit(true);
     else markActivity();
 }, true);
+window.addEventListener('online', async () => {
+    if (window.MythosOffline && csrfToken) {
+        await window.MythosOffline.flushPendingProgress(csrfToken).catch(() => {});
+    }
+    checkRemoteProgress();
+});
+window.addEventListener('focus', () => {
+    if (readyToSave) checkRemoteProgress();
+});
 window.addEventListener('pagehide', () => flushOnExit(true), true);
 $('reader-exit').addEventListener('click', () => flushOnExit(false));
 document.querySelectorAll('.rs-format').forEach((link) => {
@@ -1272,6 +1422,24 @@ $('edge-right').addEventListener('click', () => controller?.right?.() ?? control
 
 async function fetchBookBlob() {
     setLoading('Preparing book\u2026');
+
+    // Offline-first for explicitly pinned books in this browser's IndexedDB
+    if (window.MythosOffline && window.MythosOffline.isSupported()) {
+        const pinned = await window.MythosOffline.getPinnedBook(info.bookId, info.fileId);
+        if (pinned && pinned.blob) {
+            setLoading('Opening offline copy\u2026', 100);
+            window.setTimeout(() => showToast('Opened from offline cache'), 400);
+            return {
+                blob: pinned.blob,
+                source: {
+                    filename: pinned.filename || info.filename,
+                    format: pinned.format || info.format,
+                    size: pinned.size || pinned.blob.size,
+                    mime: pinned.mime || pinned.blob.type,
+                },
+            };
+        }
+    }
 
     const sourceResponse = await fetch(`/api/books/${info.bookId}/files/${info.fileId}/source`, {
         headers: { Accept: 'application/json', 'X-Requested-With': 'fetch' },

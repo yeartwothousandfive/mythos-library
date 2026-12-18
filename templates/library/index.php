@@ -14,12 +14,16 @@ use Mythos\Services\FileValidator;
 /** @var list<array{label: string, removeUrl: string}> $activeFilterChips */
 /** @var int $advancedFilterCount */
 /** @var array<string, list<array<string, mixed>>> $facets */
+/** @var list<array{id: int, name: string}> $smartShelves */
+/** @var list<string> $seriesNames */
 /** @var string $currentQueryString */
 /** @var array<int, float> $progressByBook */
 /** @var list<array<string, mixed>> $continueReading */
 
 $totalBookCount = $totalBookCount ?? $bookCount;
 $sortOptions = $sortOptions ?? [];
+$smartShelves = $smartShelves ?? [];
+$seriesNames = $seriesNames ?? [];
 $filters = $filters ?? [
     'q' => '', 'status' => '', 'format' => '', 'favorite' => false, 'rating' => '',
     'author' => null, 'series' => null, 'genre' => null, 'tag' => null, 'collection' => null, 'language' => '',
@@ -69,6 +73,13 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
 
     <div class="library-toolbar">
         <?php if ($totalBookCount > 0): ?>
+            <button type="button"
+                    id="bulk-mode-toggle"
+                    class="btn btn-sm btn-outline"
+                    aria-pressed="false">
+                <?= Icons::svg('check-square', 'icon icon-xs') ?>
+                <span>Select</span>
+            </button>
             <form method="post" action="/library/preferences" class="view-toggle-group" aria-label="Shelf layout">
                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                 <input type="hidden" name="return_to" value="<?= $e($returnToUrl) ?>">
@@ -156,6 +167,12 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
                    class="quick-pill<?= $filters['status'] === 'not_started' && !$filters['favorite'] ? ' is-active' : '' ?>">Not Started</a>
                 <a href="<?= $e($quickUrl(['status' => 'paused', 'favorite' => null])) ?>"
                    class="quick-pill<?= $filters['status'] === 'paused' && !$filters['favorite'] ? ' is-active' : '' ?>">Paused</a>
+                <?php foreach ($smartShelves as $ss): ?>
+                    <a href="/smart-shelves/<?= $e((string) $ss['id']) ?>" class="quick-pill quick-pill-smart">
+                        <?= Icons::svg('sparkles', 'icon icon-xs') ?>
+                        <span><?= $e((string) $ss['name']) ?></span>
+                    </a>
+                <?php endforeach; ?>
             </div>
 
             <!-- Expandable multi-facet filter panel -->
@@ -307,6 +324,10 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
                         <span class="active-filter-x" aria-hidden="true">&times;</span>
                     </a>
                 <?php endforeach; ?>
+                <button type="button" class="btn btn-ghost btn-sm save-smart-btn" id="open-save-smart-shelf">
+                    <?= Icons::svg('sparkles', 'icon icon-xs') ?>
+                    <span>Save as Smart Shelf</span>
+                </button>
                 <a href="/library" class="active-filter-clear">Clear all</a>
             </div>
         <?php endif; ?>
@@ -369,6 +390,10 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
             <table class="book-table">
                 <thead>
                     <tr>
+                        <th class="bulk-col" hidden>
+                            <label class="sr-only" for="bulk-select-all-table">Select all books</label>
+                            <input type="checkbox" id="bulk-select-all-table" class="bulk-checkbox">
+                        </th>
                         <th>Book</th>
                         <th>Author(s)</th>
                         <th>Format</th>
@@ -383,7 +408,14 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
                         $authorItems = $book['author_items'] ?? [];
                         $status = (string) ($book['reading_status'] ?? 'not_started');
                         ?>
-                        <tr>
+                        <tr data-book-item data-book-id="<?= $e((string) $book['id']) ?>">
+                            <td class="bulk-col" hidden>
+                                <label class="sr-only" for="bulk-chk-<?= $e((string) $book['id']) ?>">Select <?= $e((string) $book['title']) ?></label>
+                                <input type="checkbox"
+                                       id="bulk-chk-<?= $e((string) $book['id']) ?>"
+                                       class="bulk-checkbox bulk-book-checkbox"
+                                       value="<?= $e((string) $book['id']) ?>">
+                            </td>
                             <td>
                                 <a href="/books/<?= $e((string) $book['id']) ?>" class="table-book-link">
                                     <span class="table-thumb">
@@ -456,7 +488,13 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
             $status = (string) ($book['reading_status'] ?? 'not_started');
             $primaryFmt = $book['primary_format'] !== null ? strtoupper((string) $book['primary_format']) : 'FILE';
             ?>
-            <article class="book-card">
+            <article class="book-card" data-book-item data-book-id="<?= $e((string) $book['id']) ?>">
+                <label class="book-select-overlay" hidden>
+                    <input type="checkbox"
+                           class="bulk-checkbox bulk-book-checkbox"
+                           value="<?= $e((string) $book['id']) ?>"
+                           aria-label="Select <?= $e((string) $book['title']) ?>">
+                </label>
                 <a href="/books/<?= $e((string) $book['id']) ?>" class="book-card-link">
                     <div class="book-cover-frame">
                         <?php if (!empty($book['cover_storage_key'])): ?>
@@ -473,6 +511,7 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
                         <?php endif; ?>
 
                         <span class="cover-format-tag"><?= $e($primaryFmt) ?></span>
+                        <span class="cover-offline-badge" data-offline-badge="<?= $e((string) $book['id']) ?>" hidden title="Pinned offline on this device">Offline</span>
                         <?php if (!empty($book['is_favorite'])): ?>
                             <span class="cover-fav-badge" title="Favorite" aria-label="Favorite">&#9733;</span>
                         <?php endif; ?>
@@ -512,4 +551,123 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
             </article>
         <?php endforeach; ?>
     </section>
+<?php endif; ?>
+
+<?php if ($bookCount > 0): ?>
+    <!-- Sticky Bulk Action Bar (shown in Select mode) -->
+    <section id="bulk-action-bar" class="bulk-action-bar" aria-label="Bulk book actions" hidden>
+        <form method="post" action="/books/bulk" id="bulk-action-form" class="bulk-action-inner">
+            <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+            <input type="hidden" name="return_to" value="<?= $e($returnToUrl) ?>">
+            <div id="bulk-hidden-ids"></div>
+
+            <div class="bulk-bar-summary">
+                <strong id="bulk-selected-count">0 selected</strong>
+                <button type="button" class="btn btn-ghost btn-sm" id="bulk-select-all-btn">Select All</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="bulk-clear-btn">Clear</button>
+            </div>
+
+            <div class="bulk-bar-controls">
+                <label for="bulk-action-select" class="sr-only">Choose bulk action</label>
+                <select id="bulk-action-select" name="action" class="shelf-select" required>
+                    <option value="">Choose action…</option>
+                    <option value="status">Set Reading Status…</option>
+                    <option value="favorite">Mark as Favorite</option>
+                    <option value="unfavorite">Remove Favorite</option>
+                    <?php if ($facets['collections'] !== []): ?>
+                        <option value="collection_add">Add to Collection…</option>
+                        <option value="collection_remove">Remove from Collection…</option>
+                    <?php endif; ?>
+                    <option value="series_set">Assign Series…</option>
+                    <option value="tag_add">Add Tags…</option>
+                    <option value="genre_add">Add Genres…</option>
+                    <option value="delete">Delete Permanently…</option>
+                </select>
+
+                <select id="bulk-param-status" name="status" class="shelf-select bulk-param" hidden>
+                    <?php foreach (FileValidator::READING_STATUSES as $st): ?>
+                        <option value="<?= $e($st) ?>"><?= $e(FileValidator::readingStatusLabel($st)) ?></option>
+                    <?php endforeach; ?>
+                </select>
+
+                <?php if ($facets['collections'] !== []): ?>
+                    <select id="bulk-param-collection" name="collection_id" class="shelf-select bulk-param" hidden>
+                        <?php foreach ($facets['collections'] as $col): ?>
+                            <option value="<?= $e((string) $col['id']) ?>"><?= $e((string) $col['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                <?php endif; ?>
+
+                <input type="text" id="bulk-param-series" name="series_name" list="bulk-series-list"
+                       class="shelf-select bulk-param" placeholder="Series name (empty clears)" maxlength="255" hidden>
+                <datalist id="bulk-series-list">
+                    <?php foreach ($seriesNames as $sName): ?>
+                        <option value="<?= $e($sName) ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
+
+                <input type="text" id="bulk-param-tags" name="tags" class="shelf-select bulk-param"
+                       placeholder="Comma-separated tags" maxlength="400" hidden>
+
+                <input type="text" id="bulk-param-genres" name="genres" class="shelf-select bulk-param"
+                       placeholder="Comma-separated genres" maxlength="400" hidden>
+
+                <button type="submit" id="bulk-apply-btn" class="btn btn-primary btn-sm" disabled>Apply</button>
+            </div>
+        </form>
+    </section>
+
+    <!-- Bulk Delete Confirmation Dialog -->
+    <dialog id="bulk-delete-dialog" class="confirm-dialog" aria-labelledby="bulk-delete-title">
+        <div class="dialog-inner">
+            <h2 id="bulk-delete-title" class="dialog-title">Delete Selected Books?</h2>
+            <p class="dialog-text">
+                Permanently delete <strong id="bulk-delete-count">0 books</strong> and all of their attached files and covers from storage?
+                This cannot be undone.
+            </p>
+            <div class="dialog-actions">
+                <button type="button" class="btn btn-outline" id="bulk-delete-cancel">Cancel</button>
+                <button type="button" class="btn btn-danger" id="bulk-delete-confirm">Delete Permanently</button>
+            </div>
+        </div>
+    </dialog>
+<?php endif; ?>
+
+<?php if ($hasActiveFilters): ?>
+    <!-- Save Active Filters as Smart Shelf Dialog -->
+    <dialog id="save-smart-shelf-dialog" class="confirm-dialog" aria-labelledby="save-smart-shelf-title">
+        <form method="post" action="/smart-shelves" class="dialog-inner">
+            <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+            <input type="hidden" name="return_to" value="<?= $e($returnToUrl) ?>">
+            <input type="hidden" name="sort_order" value="<?= $e($currentSort) ?>">
+            <input type="hidden" name="rule_q" value="<?= $e((string) $filters['q']) ?>">
+            <input type="hidden" name="rule_status" value="<?= $e((string) $filters['status']) ?>">
+            <input type="hidden" name="rule_format" value="<?= $e((string) $filters['format']) ?>">
+            <input type="hidden" name="rule_favorite" value="<?= !empty($filters['favorite']) ? '1' : '0' ?>">
+            <input type="hidden" name="rule_rating" value="<?= $e((string) $filters['rating']) ?>">
+            <input type="hidden" name="rule_author" value="<?= $e((string) ($filters['author'] ?? '')) ?>">
+            <input type="hidden" name="rule_series" value="<?= $e((string) ($filters['series'] ?? '')) ?>">
+            <input type="hidden" name="rule_genre" value="<?= $e((string) ($filters['genre'] ?? '')) ?>">
+            <input type="hidden" name="rule_tag" value="<?= $e((string) ($filters['tag'] ?? '')) ?>">
+            <input type="hidden" name="rule_collection" value="<?= $e((string) ($filters['collection'] ?? '')) ?>">
+            <input type="hidden" name="rule_language" value="<?= $e((string) $filters['language']) ?>">
+
+            <h2 id="save-smart-shelf-title" class="dialog-title">Save as Smart Shelf</h2>
+            <p class="dialog-text">Save your current search &amp; filter rules as a live dynamic shelf that updates automatically.</p>
+
+            <div class="form-field">
+                <label for="save-smart-name">Smart Shelf Name <span class="req">*</span></label>
+                <input type="text" id="save-smart-name" name="name" required maxlength="180" placeholder="e.g. Unread Sci-Fi">
+            </div>
+            <div class="form-field">
+                <label for="save-smart-desc">Description (optional)</label>
+                <input type="text" id="save-smart-desc" name="description" maxlength="500" placeholder="Optional short note">
+            </div>
+
+            <div class="dialog-actions mt-1">
+                <button type="button" class="btn btn-outline" id="close-save-smart-shelf">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Smart Shelf</button>
+            </div>
+        </form>
+    </dialog>
 <?php endif; ?>
