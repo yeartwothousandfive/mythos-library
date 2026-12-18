@@ -30,18 +30,19 @@ A self-hosted, open-source, **6-digit PIN-protected** personal digital library f
   - **PDF** powered by self-hosted Mozilla `PDF.js` (virtualized lazy page rendering, bounded canvas memory, pinch/double-tap zoom, dark-mode page inversion, and PDF outline navigation).
   - **Plain Text (`TXT`)** with automatic chapter detection, typography customization, and paragraph-anchored progress restore.
   - **CBR** download/conversion guidance for RAR-compressed archives.
-- **Synced Progress & Preferences**: Independent per-format saved reading positions (EPUB CFI, CBZ page, PDF page & zoom, TXT paragraph), automatic `not_started → reading → finished` tracking, "Continue Reading" shelf rail, and synced reader themes (**Auto / Light / Sepia / Dark**), fonts, spacing, and layout.
-- **Installable Mobile PWA Shell**: Standalone web app manifest, privacy-safe static-asset-only service worker, translucent mobile app bar, fixed 4-tab bottom navigation (**Shelf / Reading / Add / More**), and swipe-to-dismiss bottom sheets.
+- **Synced Cross-Device Progress & Preferences**: Independent per-format saved reading positions (EPUB CFI, CBZ page, PDF page & zoom, TXT paragraph) with conflict-safe cross-device resume banners, automatic `not_started → reading → finished` tracking, "Continue Reading" shelf rail, and synced reader themes (**Auto / Light / Sepia / Dark**), fonts, spacing, and layout.
+- **Installable Mobile PWA & Opt-In Offline Reading**: Standalone web app manifest with **Web Share Target** (share ebooks directly from your device's share sheet), opt-in per-book **Pin Offline** IndexedDB caching with queued progress sync and 1-tap wipe in `/system`, translucent mobile app bar, fixed 4-tab bottom navigation (**Shelf / Reading / Add / More**), and swipe-to-dismiss bottom sheets.
 
 ### Private Storage & Book Management
 - **Zero-Dependency Cloudflare R2 Client**: Pure PHP AWS SigV4 signing for private buckets (zero public access), direct browser-to-R2 presigned `PUT` uploads, short-lived presigned `GET` links, HTTP Range reads, and automatic local disk fallback in `APP_ENV=local`.
-- **Upload Studio & Strict Validation**: Single and batch multi-file uploads with live progress bars, SHA-256 checksums, server-side magic-byte verification (blocks mismatched files and auto-cleans R2), raster-only cover validation (`JPEG`, `PNG`, `WebP`, `GIF` — blocks SVG/scripts), and configurable storage quota enforcement (9.5 GB default cap for R2's 10 GB free tier).
-- **Automatic Metadata & Cover Extraction**: XXE-safe and zip-bomb-safe extraction for EPUB (OPF + EPUB 2/3 cover), CBZ (`ComicInfo.xml` + first page cover), and MOBI headers, plus multi-format attachments per book and clean cascade deletion from both DB and R2.
+- **Upload Studio, Bulk Actions & Strict Validation**: Single and batch multi-file uploads with live progress bars, bulk catalog management (status, tags, series, delete), SHA-256 checksums, server-side magic-byte verification (blocks mismatched files and auto-cleans R2), raster-only cover validation (`JPEG`, `PNG`, `WebP`, `GIF` — blocks SVG/scripts), and configurable storage quota enforcement (9.5 GB default cap for R2's 10 GB free tier).
+- **Automatic Metadata, Cover Extraction & Online Lookup**: XXE-safe and zip-bomb-safe extraction for EPUB (OPF + EPUB 2/3 cover), CBZ (`ComicInfo.xml` + first page cover), MOBI headers, and client-rendered PDF first-page covers — plus zero-key **Online Metadata & Cover Lookup** via Open Library and Google Books, multi-format attachments per book, and clean cascade deletion from both DB and R2.
+- **Private Telegram Bot Ingestion** *(Optional)*: Forward ebooks (`EPUB`, `PDF`, `CBZ`, `CBR`, `MOBI`, `TXT` — up to Telegram's 20 MB Bot API cap) to your private Telegram bot to extract metadata & covers, deduplicate by SHA-256, and upload directly to R2 with `#tags`, `status:` captions, and `/status` / `/search` commands.
 
 ### Organization, Search & Discovery
 - **Instant Multi-Word Search**: Search across titles, subtitles, descriptions, publishers, ISBNs, series, authors/translators, genres, tags, and collections with `/` keyboard shortcut and categorized quick-search popover.
 - **Multi-Facet Filtering & Sorting**: 1-tap shelf status pills, expandable filter drawer (status, format, rating, collection, series, author, genre, tag, language, favorites), and 8 sort orders (including author sort names and series volume order).
-- **Custom Collections & Browse Hubs**: Collections with 4-cover collages (deleting a collection always preserves your books), plus dedicated **Series**, **Authors**, **Genres**, and **Tags** hubs.
+- **Collections, Smart Shelves & Browse Hubs**: Custom collections with 4-cover collages (deleting a collection always preserves your books), dynamic rule-based **Smart Shelves**, and dedicated **Series**, **Authors**, **Genres**, and **Tags** hubs.
 
 ### Annotations, Reading History & Statistics
 - **Bookmarks, Highlights & Notes**: Floating text-selection toolbar with 5 literary highlight colors (**Amber, Sage, Sky, Rose, Violet**), location-anchored notes, one-tap bookmarks, deep-linking back to exact passages, and downloadable Markdown (`.md`) exports.
@@ -51,7 +52,7 @@ A self-hosted, open-source, **6-digit PIN-protected** personal digital library f
 ### Privacy, Security & Operations
 - **6-Digit PIN & Instant Privacy Lock**: Argon2id PIN hashing (`PIN_HASH_B64`), DB-backed progressive lockout (5 fails → 5 min, 10 → 30 min, 15+ → 2 hr), ephemeral HTTP-only DB sessions, and automatic lock + privacy curtain on tab switch or tab close (`visibilitychange` + `pagehide`) with a 15-minute idle fallback.
 - **Defense in Depth**: Production HTTPS enforcement & HSTS, strict Content-Security-Policy, CSRF tokens on all mutations, anti-bot/scanner guard with PIN honeypot, anti-AI/anti-indexing headers (`X-Robots-Tag` + `robots.txt`), and hardened read-only Docker app files.
-- **Self-Verifying Backups & Storage Audits**: Export all 17 user-data tables (excluding sessions, lockouts, and secrets) as SHA-256-verified `.json.gz` snapshots, run non-destructive integrity checks, perform transactional atomic restores, and audit/prune orphaned R2 objects from `/system` or via CLI (`bin/preflight.php`, `bin/backup.php`, `bin/restore.php`, `bin/storage-audit.php`).
+- **Self-Verifying Backups & Storage Audits**: Export all 18 user-data tables (excluding sessions, lockouts, and secrets) as SHA-256-verified `.json.gz` snapshots, run non-destructive integrity checks, perform transactional atomic restores, and audit/prune orphaned R2 objects from `/system` or via CLI (`bin/preflight.php`, `bin/backup.php`, `bin/restore.php`, `bin/storage-audit.php`, `bin/telegram-webhook.php`).
 
 ---
 
@@ -59,7 +60,7 @@ A self-hosted, open-source, **6-digit PIN-protected** personal digital library f
 
 | Layer | Technology | Notes |
 |---|---|---|
-| **Backend** | PHP 8.3 + Apache (Docker) | Zero runtime Composer dependencies; `pdo_mysql`, `zip`, `json`, `opcache` |
+| **Backend** | PHP 8.3 + Apache (Docker) | Zero runtime Composer dependencies; `pdo_mysql`, `zip`, `json`, `curl`, `opcache` |
 | **Database** | MySQL 8 / MariaDB / TiDB Cloud Starter | Normalized schema with idempotent SQL migrations (`AUTO_MIGRATE=true`) |
 | **Object Storage** | Cloudflare R2 (Private Bucket) | Pure PHP AWS SigV4; zero egress fees; local fallback in `APP_ENV=local` |
 | **Frontend & Readers** | Vanilla JS, CSS, `foliate-js`, Mozilla `PDF.js` | Self-hosted vendored reader engines; no build step required |
@@ -140,14 +141,19 @@ php bin/preflight.php
 
 ## Optional: Telegram Bot Ingestion
 
-Forward ebook files (`EPUB`, `PDF`, `CBZ`, `CBR`, `MOBI`, `TXT` — up to Telegram's 20 MB Bot API limit) directly to your private Telegram bot to extract metadata & covers and upload them to Mythos Library automatically.
+Forward ebook files (`EPUB`, `PDF`, `CBZ`, `CBR`, `MOBI`, `TXT` — up to Telegram's **20 MB** Bot API download cap) directly to your private Telegram bot to extract metadata & covers, deduplicate via SHA-256, and upload them to Mythos Library automatically.
 
-1. Create a bot with `@BotFather` in Telegram and copy the token into `TELEGRAM_BOT_TOKEN`.
-2. Get your numeric Telegram user ID (e.g. via `@userinfobot`) and set `TELEGRAM_ALLOWED_USER_ID` (messages from anyone else or group chats are ignored).
-3. *(Optional)* Set `TELEGRAM_WEBHOOK_SECRET`, or leave it blank to auto-derive a strong secret from `APP_KEY`.
+### Setup
+1. Create a bot with `@BotFather` in Telegram (`/newbot`) and copy the token into `TELEGRAM_BOT_TOKEN`.
+2. Get your numeric Telegram user ID (e.g. via `@userinfobot`) and set `TELEGRAM_ALLOWED_USER_ID` (supports comma-separated IDs; all other users and group chats are silently ignored).
+3. *(Optional)* Set `TELEGRAM_WEBHOOK_SECRET` (`[A-Za-z0-9_-]`, 1–256 chars), or leave it blank to automatically derive a strong secret from `APP_KEY`.
 4. Open **System & Backup** (`/system`) in Mythos Library and click **Register Webhook** (or run `php bin/telegram-webhook.php register`).
 
-Captions support `#tags` (e.g. `#scifi #space_opera`) and `status:reading` / `status:finished`. Built-in commands: `/status`, `/search <query>`, and `/help`.
+### Usage & Commands
+- **Forward any supported book** (files > 20 MB receive a direct link to `/manage` for direct-to-R2 web upload).
+- **Optional captions**: Add `#tags` (e.g. `#scifi #space_opera`) and/or `status:reading`, `status:paused`, `status:finished`.
+- **Bot commands**: `/status` (library count & storage usage), `/search <query>` (check if you already own a book), and `/help`.
+- **CLI management**: `php bin/telegram-webhook.php status|register|remove`.
 
 ---
 
