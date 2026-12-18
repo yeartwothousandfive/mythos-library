@@ -7,7 +7,11 @@
 
     <?php if (!empty($wasAutoLocked) && empty($errorMessage)): ?>
         <div class="alert alert-info" role="status">
-            Library locked automatically when the tab was closed or switched.
+            <?php if (($autoLockReason ?? null) === 'idle'): ?>
+                Library locked automatically after a period of inactivity.
+            <?php else: ?>
+                Library locked automatically when the tab was closed or switched.
+            <?php endif; ?>
         </div>
     <?php endif; ?>
 

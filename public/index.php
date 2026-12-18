@@ -87,11 +87,11 @@ try {
     // Public routes (authentication & health)
     $router->get('/', [$authController, 'showLockScreen'], requireAuth: false);
     $router->post('/login', [$authController, 'login'], requireAuth: false);
+    $router->post('/logout', [$authController, 'logout'], requireAuth: false);
     $router->post('/lock', [$authController, 'lockBeacon'], requireAuth: false);
     $router->get('/health', [$libraryController, 'health'], requireAuth: false);
 
     // Private authenticated routes (server-enforced)
-    $router->post('/logout', [$authController, 'logout'], requireAuth: true);
     $router->post('/heartbeat', [$authController, 'heartbeat'], requireAuth: true);
 
     // Bookshelf

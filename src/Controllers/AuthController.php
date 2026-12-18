@@ -37,6 +37,13 @@ final class AuthController
         $pinConfigured = $this->config->pinHash() !== null;
         $lockedSeconds = $this->auth->remainingLockoutSeconds();
 
+        $lockedParam = (string) ($request->query('locked') ?? '');
+        $autoLockReason = match ($lockedParam) {
+            'idle' => 'idle',
+            '1' => 'switch',
+            default => null,
+        };
+
         $html = $this->view->render('auth/lock', [
             'pageTitle' => 'Unlock — Mythos Library',
             'csrfToken' => Csrf::token(),
@@ -44,7 +51,8 @@ final class AuthController
             'errorMessage' => is_string($flashError) ? $flashError : null,
             'pinConfigured' => $pinConfigured,
             'lockedSeconds' => $lockedSeconds,
-            'wasAutoLocked' => $request->query('locked') === '1',
+            'wasAutoLocked' => $autoLockReason !== null,
+            'autoLockReason' => $autoLockReason,
         ], 'layouts/auth');
 
         return Response::html($html);
@@ -93,6 +101,10 @@ final class AuthController
 
     public function logout(Request $request): Response
     {
+        if (($_SESSION['authenticated'] ?? false) !== true) {
+            return Response::redirect('/');
+        }
+
         if (!Csrf::verify($request->post('_csrf'))) {
             return Response::redirect('/library');
         }
@@ -103,12 +115,16 @@ final class AuthController
 
     /**
      * Beacon endpoint called automatically when the owner switches tabs, switches apps,
-     * locks the device screen, or closes the tab. Immediately destroys the DB session.
+     * locks the device screen, idles out, or closes the tab. Immediately destroys the DB session.
      */
     public function lockBeacon(Request $request): Response
     {
-        if (!Csrf::verify($request->post('_csrf'))) {
+        if (($_SESSION['authenticated'] ?? false) !== true) {
             return Response::noContent();
+        }
+
+        if (!Csrf::verify($request->post('_csrf'))) {
+            return Response::json(['error' => 'Invalid CSRF token.'], 403);
         }
 
         $this->auth->lock();

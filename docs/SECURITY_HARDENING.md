@@ -17,9 +17,10 @@ Mythos Library is engineered for **single-user private access** with defense-in-
   - Constant-time `hash_equals()` verification on every mutating `POST` and JSON API route.
   - Strict ephemeral session cookies (`lifetime=0`, `HttpOnly`, `SameSite=Lax`, `Secure` in production/HTTPS).
 - **Automatic Privacy Lock**:
-  - `visibilitychange` + `pagehide` immediately display an opaque privacy curtain and send a CSRF-authenticated `/lock` beacon that destroys the server-side DB session.
-  - `pageshow` (`event.persisted`) blocks BFCache exposure of private views.
-  - Server-side idle fallback (`SESSION_IDLE_MINUTES`, default 15 min) with automatic expired-session pruning.
+  - `visibilitychange` + `pagehide` immediately display an opaque privacy curtain, notify sibling tabs via `BroadcastChannel` (with `localStorage` fallback), and send a CSRF-authenticated `/lock` request that destroys the server-side DB session.
+  - Fail-closed return: returning to a locked tab confirms `POST /lock` completion (retrying automatically when offline/recovered) before redirecting to the PIN screen, preventing a dropped beacon from bouncing back unlocked.
+  - `pageshow` (`event.persisted`) triggers a server-side lock and blocks BFCache exposure of private views.
+  - Foregrounded-idle auto-lock + server-side idle expiry (`SESSION_IDLE_MINUTES`, default 15 min): `/heartbeat` only extends the session after real user interaction (including inside reader iframes), so an untouched visible tab auto-locks on schedule.
 - **Open Redirect Protection**: `Auth::sanitizeNextPath()` rejects external URLs, protocol-relative paths (`//evil.com`), control characters, and auth endpoints.
 
 ---

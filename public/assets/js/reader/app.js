@@ -489,6 +489,7 @@ const session = {
 
 function markActivity() {
     session.lastActivityAt = Date.now();
+    window.__mythosMarkActivity?.();
 }
 
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((evt) => {

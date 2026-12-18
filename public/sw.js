@@ -5,7 +5,7 @@
  * (CSS, JS, reader libraries, icons). Pages, covers, book files, and API responses are never
  * cached, so nothing private is ever stored by the worker and a locked library stays locked.
  */
-const CACHE = 'mythos-static-v4';
+const CACHE = 'mythos-static-v5';
 const STATIC_PREFIXES = ['/assets/', '/icons/'];
 
 self.addEventListener('install', () => {

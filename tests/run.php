@@ -1419,6 +1419,44 @@ XML;
         assertTrue($router->dispatch(new Request('POST', "/api/books/{$b1}/sessions", [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), POST /api/books/{id}/sessions returns 401 JSON');
         assertTrue($router->dispatch(new Request('GET', '/system'), $auth, $view)->status() === 302, 'After lock(), GET /system is immediately blocked');
         assertTrue($router->dispatch(new Request('GET', '/system/backup/download'), $auth, $view)->status() === 302, 'After lock(), GET /system/backup/download is immediately blocked');
+
+        // 12. Session lock beacon, cross-tab logout race & idle lock screen messaging
+        echo "\n12. Hardened lockBeacon(), logout(), and lock screen notices\n";
+        $idleScreen = $authControllerTest->showLockScreen(new Request('GET', '/', ['locked' => 'idle']));
+        assertTrue(
+            $idleScreen->status() === 200 && str_contains($idleScreen->body(), 'period of inactivity'),
+            'GET /?locked=idle renders inactivity auto-lock message'
+        );
+        $switchScreen = $authControllerTest->showLockScreen(new Request('GET', '/', ['locked' => '1']));
+        assertTrue(
+            $switchScreen->status() === 200 && str_contains($switchScreen->body(), 'tab was closed or switched'),
+            'GET /?locked=1 renders tab-switch auto-lock message'
+        );
+
+        // Unauthenticated lockBeacon and logout fail closed cleanly (idempotent 204 / redirect to /)
+        $unauthLock = $authControllerTest->lockBeacon(new Request('POST', '/lock', [], ['_csrf' => 'stale']));
+        assertTrue($unauthLock->status() === 204, 'POST /lock returns 204 idempotently when session is already locked');
+        $unauthLogout = $authControllerTest->logout(new Request('POST', '/logout', [], ['_csrf' => 'stale']));
+        assertTrue($unauthLogout->status() === 302 && $unauthLogout->header('Location') === '/', 'POST /logout redirects cleanly to / when sibling tab already locked the session');
+
+        // Re-authenticate to verify CSRF-checked lockBeacon
+        $relogin = $auth->attemptLogin('482913', '127.0.0.1');
+        assertTrue($relogin['ok'] === true && $auth->isAuthenticated(), 'Re-authenticates for lockBeacon CSRF tests');
+        $liveCsrf = Csrf::token();
+        $_SESSION['last_activity'] = time() - 30;
+        $prevActivity = (int) $_SESSION['last_activity'];
+
+        $badLock = $authControllerTest->lockBeacon(new Request('POST', '/lock', [], ['_csrf' => 'invalid-token']));
+        assertTrue(
+            $badLock->status() === 403 && ($_SESSION['authenticated'] ?? false) === true && (int) $_SESSION['last_activity'] === $prevActivity,
+            'POST /lock rejects invalid CSRF on live session with 403 without bumping last_activity'
+        );
+
+        $goodLock = $authControllerTest->lockBeacon(new Request('POST', '/lock', [], ['_csrf' => $liveCsrf]));
+        assertTrue(
+            $goodLock->status() === 204 && !$auth->isAuthenticated(),
+            'POST /lock with valid CSRF returns 204 and destroys the server session'
+        );
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }
