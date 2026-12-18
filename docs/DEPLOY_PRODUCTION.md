@@ -62,7 +62,7 @@ Keep the printed `PIN_HASH_B64=...` and `APP_KEY=...` values ready for Render's 
 
 ### Option A: One-Click Blueprint (`render.yaml` — Recommended)
 
-1. Push this repository to a **private** GitHub repository.
+1. Fork this repository (public or private) — or deploy directly from the upstream GitHub repository. Never commit `.env` or secrets; all credentials are supplied securely through Render's environment variables.
 2. In the [Render Dashboard](https://dashboard.render.com/), click **New +** → **Blueprint**.
 3. Select your repository. Render detects `render.yaml` automatically (`runtime: docker`, `healthCheckPath: /health`, `AUTO_MIGRATE=true`, `FORCE_HTTPS=true`).
 4. Fill in every secret prompted by the Blueprint form:
