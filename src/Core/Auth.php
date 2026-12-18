@@ -117,8 +117,13 @@ final class Auth
             ];
         }
 
-        // Reset lockout counter and regenerate session ID to prevent session fixation
+        // Reset lockout counter, opportunistically prune expired sessions, and regenerate session ID
         $this->rateLimiter->reset();
+        try {
+            $this->pruneExpiredSessions();
+        } catch (\Throwable) {
+            // Non-fatal maintenance sweep
+        }
 
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_regenerate_id(true);
@@ -187,5 +192,15 @@ final class Auth
         }
 
         return $next;
+    }
+
+    /**
+     * Removes expired session rows from the database so ephemeral hosts don't accumulate stale rows.
+     */
+    public function pruneExpiredSessions(?int $now = null): int
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM `sessions` WHERE `expires_at` <= :now');
+        $stmt->execute(['now' => $now ?? time()]);
+        return $stmt->rowCount();
     }
 }

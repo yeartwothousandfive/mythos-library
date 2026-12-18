@@ -162,6 +162,50 @@ final class LocalStorage implements StorageInterface
         return @unlink($path);
     }
 
+    /**
+     * @return list<array{key: string, size: int, last_modified: ?int}>
+     */
+    public function listObjects(string $prefix = ''): array
+    {
+        if (!is_dir($this->baseDir)) {
+            return [];
+        }
+
+        $cleanPrefix = ltrim(str_replace('\\', '/', $prefix), '/');
+        $objects = [];
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($this->baseDir, \FilesystemIterator::SKIP_DOTS)
+        );
+
+        $basePrefix = rtrim($this->baseDir, '/') . '/';
+        foreach ($iterator as $fileInfo) {
+            if (!$fileInfo instanceof \SplFileInfo || !$fileInfo->isFile()) {
+                continue;
+            }
+
+            $fullPath = str_replace('\\', '/', $fileInfo->getPathname());
+            if (!str_starts_with($fullPath, $basePrefix)) {
+                continue;
+            }
+            $key = substr($fullPath, strlen($basePrefix));
+            if ($cleanPrefix !== '' && !str_starts_with($key, $cleanPrefix)) {
+                continue;
+            }
+
+            $size = $fileInfo->getSize();
+            $mtime = $fileInfo->getMTime();
+            $objects[] = [
+                'key' => $key,
+                'size' => is_int($size) ? $size : 0,
+                'last_modified' => is_int($mtime) ? $mtime : null,
+            ];
+        }
+
+        usort($objects, static fn (array $a, array $b): int => strcmp($a['key'], $b['key']));
+        return $objects;
+    }
+
     private function signToken(string $method, string $key, int $expiresAt, string $contentType): string
     {
         return hash_hmac('sha256', "{$method}\n{$key}\n{$expiresAt}\n{$contentType}", $this->signingSecret);

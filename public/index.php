@@ -12,6 +12,7 @@ use Mythos\Controllers\LibraryController;
 use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\StatsController;
+use Mythos\Controllers\SystemController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Database;
@@ -34,12 +35,22 @@ $request = Request::fromGlobals();
 
 // Allow direct browser uploads to the configured private Cloudflare R2 endpoint origin
 Response::setExtraConnectSrc($config->r2Origin());
+Response::setProductionHttps($config->isProduction() && $request->isHttps());
 
 try {
-    // Minimal health check works even before database/session bootstrap
+    // Minimal health check works even before database/session bootstrap (and over internal HTTP on Render)
     if ($request->method() === 'GET' && $request->path() === '/health') {
         Response::json(['status' => 'ok'], 200)->send();
         exit;
+    }
+
+    // Enforce HTTPS in production for all non-health requests (Render passes X-Forwarded-Proto: https)
+    if ($config->isProduction() && $config->forceHttps() && !$request->isHttps()) {
+        $httpsBase = preg_replace('/^http:\/\//i', 'https://', $config->appUrl());
+        if (is_string($httpsBase) && str_starts_with(strtolower($httpsBase), 'https://')) {
+            Response::redirect($httpsBase . $request->fullPathWithQuery(), 301)->send();
+            exit;
+        }
     }
 
     $pdo = Database::connect($config);
@@ -62,6 +73,7 @@ try {
     $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository);
     $annotationController = new AnnotationController($config, $bookRepository, $annotationRepository, $view);
     $statsController = new StatsController($config, $bookRepository, $statsRepository, $view);
+    $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view);
 
     $router = new Router();
 
@@ -156,6 +168,15 @@ try {
     $router->post('/history/{id}/delete', [$statsController, 'deleteHistory'], requireAuth: true);
     $router->post('/api/books/{id}/sessions', [$statsController, 'startSession'], requireAuth: true);
     $router->post('/api/books/{id}/sessions/{sessionId}', [$statsController, 'updateSession'], requireAuth: true);
+
+    // Production Diagnostics, Backup/Restore & Storage Integrity (Phase 6)
+    $router->get('/system', [$systemController, 'index'], requireAuth: true);
+    $router->get('/system/backup/download', [$systemController, 'downloadBackup'], requireAuth: true);
+    $router->post('/system/backup/verify', [$systemController, 'verifyBackup'], requireAuth: true);
+    $router->post('/system/backup/restore', [$systemController, 'restoreBackup'], requireAuth: true);
+    $router->post('/system/storage/audit', [$systemController, 'auditStorage'], requireAuth: true);
+    $router->post('/system/storage/prune', [$systemController, 'pruneOrphans'], requireAuth: true);
+    $router->post('/system/sessions/prune', [$systemController, 'pruneSessions'], requireAuth: true);
 
     $response = $router->dispatch($request, $auth, $view);
     $response->send();

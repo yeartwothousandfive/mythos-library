@@ -76,16 +76,54 @@ final class Request
             (strtolower($headers['x-forwarded-proto'] ?? '') === 'https')
         );
 
-        $clientIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
-        if (!empty($headers['x-forwarded-for'])) {
-            $parts = explode(',', $headers['x-forwarded-for']);
-            $candidate = trim($parts[0]);
-            if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-                $clientIp = $candidate;
+        $clientIp = self::extractClientIp(
+            (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
+            $headers
+        );
+
+        return new self($method, $path, $_GET, $_POST, $headers, $clientIp, $isHttps, null, $_FILES);
+    }
+
+    /**
+     * Resolves the client IP safely behind Render / Cloudflare reverse proxies.
+     * Prefers Cloudflare/Render edge headers, otherwise selects the rightmost valid public IP
+     * appended by trusted proxies (resistant to client-spoofed leftmost X-Forwarded-For values).
+     *
+     * @param array<string, string> $headers Lowercased header map
+     */
+    public static function extractClientIp(string $remoteAddr, array $headers): string
+    {
+        $remoteAddr = trim($remoteAddr) !== '' ? trim($remoteAddr) : '127.0.0.1';
+
+        foreach (['cf-connecting-ip', 'true-client-ip'] as $edgeHeader) {
+            if (!empty($headers[$edgeHeader])) {
+                $candidate = trim($headers[$edgeHeader]);
+                if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
+                    return $candidate;
+                }
             }
         }
 
-        return new self($method, $path, $_GET, $_POST, $headers, $clientIp, $isHttps, null, $_FILES);
+        if (!empty($headers['x-forwarded-for'])) {
+            $parts = array_reverse(array_map('trim', explode(',', $headers['x-forwarded-for'])));
+            $fallbackValid = null;
+            foreach ($parts as $candidate) {
+                if (filter_var($candidate, FILTER_VALIDATE_IP) === false) {
+                    continue;
+                }
+                if ($fallbackValid === null) {
+                    $fallbackValid = $candidate;
+                }
+                if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+                    return $candidate;
+                }
+            }
+            if ($fallbackValid !== null) {
+                return $fallbackValid;
+            }
+        }
+
+        return filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '127.0.0.1';
     }
 
     public function method(): string

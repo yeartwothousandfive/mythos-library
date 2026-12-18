@@ -75,6 +75,7 @@ $backHref = $backHref ?? null;
                 <a href="/annotations" class="nav-link<?= $activeNav === 'annotations' ? ' is-active' : '' ?>">Notebook</a>
                 <a href="/manage" class="nav-link<?= $activeNav === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
                 <a href="/stats" class="nav-link<?= $activeNav === 'stats' ? ' is-active' : '' ?>">Statistics</a>
+                <a href="/system" class="nav-link<?= $activeNav === 'system' ? ' is-active' : '' ?>">System</a>
             </nav>
 
             <div class="topbar-actions">
@@ -191,6 +192,12 @@ $backHref = $backHref ?? null;
                     <a href="/stats" class="sheet-item">
                         <span class="sheet-item-icon"><?= Icons::svg('chart') ?></span>
                         <span class="sheet-item-text">Statistics</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/system" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('shield') ?></span>
+                        <span class="sheet-item-text">System &amp; Backup</span>
                     </a>
                 </li>
                 <li>

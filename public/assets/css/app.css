@@ -3234,3 +3234,212 @@ code {
         border-top: 1px solid var(--border-subtle);
     }
 }
+
+/* ==========================================================================
+   Phase 6 — System Diagnostics, Backup/Restore & Storage Audit
+   ========================================================================== */
+
+.system-panel {
+    padding: 1.25rem 1.35rem;
+    margin-bottom: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+}
+
+.system-panel-danger {
+    border-color: var(--danger-border);
+}
+
+.system-panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.system-danger-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--danger-text);
+}
+
+.system-danger-head .section-heading {
+    color: var(--danger-text);
+    margin: 0;
+}
+
+.system-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
+    margin-bottom: 1.25rem;
+}
+
+.system-two-col .system-panel {
+    margin-bottom: 0;
+}
+
+.system-action-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+}
+
+.system-divider {
+    border: 0;
+    border-top: 1px solid var(--border-subtle);
+    margin: 0.25rem 0;
+}
+
+.system-subheading {
+    margin: 0;
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.system-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+}
+
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.62rem;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+}
+
+.status-pill-pass {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+    color: var(--success-text);
+}
+
+.status-pill-warn {
+    background: var(--warning-bg);
+    border-color: var(--warning-border);
+    color: var(--warning-text);
+}
+
+.status-pill-fail {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger-text);
+}
+
+.preflight-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.preflight-item {
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.preflight-item-main {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.preflight-label {
+    font-size: 0.92rem;
+    color: var(--text-primary);
+}
+
+.preflight-detail {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.system-report {
+    padding: 0.9rem 1rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.system-report-pass {
+    border-color: var(--success-border);
+}
+
+.system-report-fail {
+    border-color: var(--danger-border);
+}
+
+.system-report-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.system-kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 0.7rem;
+    margin: 0;
+}
+
+.system-kv-grid dt {
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+}
+
+.system-kv-grid dd {
+    margin: 0.15rem 0 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.system-error-list,
+.system-orphan-list {
+    margin: 0;
+    padding-left: 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    font-size: 0.86rem;
+}
+
+.system-error-list {
+    color: var(--danger-text);
+}
+
+.system-orphan-list {
+    color: var(--text-secondary);
+}
+
+@media (max-width: 900px) {
+    .system-two-col {
+        grid-template-columns: 1fr;
+    }
+}

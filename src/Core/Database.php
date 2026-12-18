@@ -6,6 +6,7 @@ namespace Mythos\Core;
 
 use Mythos\Config\Config;
 use PDO;
+use PDOException;
 
 final class Database
 {
@@ -28,10 +29,10 @@ final class Database
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
-            PDO::ATTR_TIMEOUT => 10,
+            PDO::ATTR_TIMEOUT => 15,
         ];
 
-        $sslCa = $config->dbSslCa();
+        $sslCa = $config->resolveDbSslCa();
         if ($sslCa !== '' && defined('PDO::MYSQL_ATTR_SSL_CA')) {
             $options[PDO::MYSQL_ATTR_SSL_CA] = $sslCa;
             if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
@@ -39,8 +40,28 @@ final class Database
             }
         }
 
-        self::$instance = new PDO($dsn, $config->dbUser(), $config->dbPass(), $options);
-        return self::$instance;
+        // Brief retry absorbs TiDB Cloud Starter scale-to-zero cold-start wakeups
+        $attempts = 0;
+        $maxAttempts = 3;
+        while (true) {
+            $attempts++;
+            try {
+                $pdo = new PDO($dsn, $config->dbUser(), $config->dbPass(), $options);
+                // Keep all DATETIME / CURRENT_TIMESTAMP operations strictly UTC across Render & TiDB
+                try {
+                    $pdo->exec("SET time_zone = '+00:00'");
+                } catch (PDOException) {
+                    // Ignore if a restricted proxy disallows session time_zone
+                }
+                self::$instance = $pdo;
+                return self::$instance;
+            } catch (PDOException $e) {
+                if ($attempts >= $maxAttempts) {
+                    throw $e;
+                }
+                usleep(400000 * $attempts);
+            }
+        }
     }
 
     public static function reset(): void

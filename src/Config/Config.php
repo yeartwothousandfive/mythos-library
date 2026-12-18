@@ -81,6 +81,39 @@ final class Config
         return $this->get('APP_KEY', '');
     }
 
+    public function isStrongAppKey(): bool
+    {
+        $key = trim($this->appKey());
+        if (strlen($key) < 32) {
+            return false;
+        }
+        $lower = strtolower($key);
+        if (
+            str_contains($lower, 'replace_with') ||
+            str_contains($lower, 'changeme') ||
+            str_contains($lower, 'example') ||
+            str_contains($lower, 'default')
+        ) {
+            return false;
+        }
+        return true;
+    }
+
+    public function autoMigrate(): bool
+    {
+        $val = strtolower(trim($this->get('AUTO_MIGRATE', 'false')));
+        return in_array($val, ['1', 'true', 'yes', 'on'], true);
+    }
+
+    public function forceHttps(): bool
+    {
+        $raw = $this->get('FORCE_HTTPS', '');
+        if ($raw === '') {
+            return $this->isProduction();
+        }
+        return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
+    }
+
     /**
      * Returns the decoded password hash from PIN_HASH_B64, or null if not configured/invalid.
      */
@@ -138,6 +171,38 @@ final class Config
     public function dbSslCa(): string
     {
         return trim($this->get('DB_SSL_CA', ''));
+    }
+
+    /**
+     * Resolves the TLS CA bundle path for TiDB Cloud Starter / MySQL TLS connections.
+     * Auto-detects the system CA bundle when DB_SSL_CA is "system" or when connecting on TiDB port 4000.
+     */
+    public function resolveDbSslCa(): string
+    {
+        $configured = $this->dbSslCa();
+        if ($configured !== '' && strtolower($configured) !== 'system' && strtolower($configured) !== 'auto') {
+            return $configured;
+        }
+
+        if ($configured === '' && $this->dbPort() !== 4000) {
+            return '';
+        }
+
+        $candidates = [
+            '/etc/ssl/certs/ca-certificates.crt',
+            '/etc/pki/tls/certs/ca-bundle.crt',
+            '/etc/ssl/cert.pem',
+            '/etc/ssl/ca-bundle.pem',
+        ];
+        foreach ($candidates as $path) {
+            if (is_file($path) && is_readable($path)) {
+                return $path;
+            }
+        }
+
+        return $configured !== '' && strtolower($configured) !== 'system' && strtolower($configured) !== 'auto'
+            ? $configured
+            : '';
     }
 
     public function r2Endpoint(): string

@@ -2,7 +2,7 @@
 
 A private, single-user, **6-digit PIN-protected** personal digital library designed for reading, organizing, searching, and annotating personal ebooks and comics across devices.
 
-## Current Status: Phase 5 — Bookmarks, Notes, Highlights, Reading History & Personal Statistics
+## Current Status: Phase 6 — Production Hardening, Backup/Restore Verification & Deployment Ready
 
 ### Implemented in Phase 1 — Project Foundation
 - **Docker + PHP 8.3** deployment setup ready for Render (`Dockerfile`, `docker/entrypoint.sh`, `docker/apache.conf`, `docker/php.ini`).
@@ -46,10 +46,23 @@ A private, single-user, **6-digit PIN-protected** personal digital library desig
   - **Personal Statistics Dashboard** (`/stats`): Total reading time (all-time, 7-day, 30-day), books finished (total/year/month), current & longest consecutive daily reading streaks, catalog & storage totals, average rating, CSP-safe inline SVG 30-day & 12-month activity charts, status/format/rating breakdowns, top genres & authors, most read books, and recently finished titles.
   - **Reading History Timeline** (`/history`): Date-grouped chronological session log with per-book filtering, duration & progress deltas, one-tap resume, and session cleanup.
 
-### Upcoming Phases
-- **Phase 6:** Render + TiDB Cloud + Cloudflare R2 production hardening, backup/restore verification, and final deployment docs.
+### Implemented in Phase 6 — Production Hardening, Backup/Restore Verification & Deployment
+- **Production Security & Transport Hardening** (`src/Core/Response.php`, `src/Core/Request.php`, `src/Core/Database.php`, `src/Core/Auth.php`, `public/index.php`, `public/robots.txt`):
+  - Enforces production HTTPS redirects (`FORCE_HTTPS`), emits `Strict-Transport-Security` (HSTS), `X-Robots-Tag: noindex, nofollow, noarchive`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, and serves `robots.txt` (`Disallow: /`).
+  - Hardens TiDB Cloud Starter connectivity with automatic system CA resolution on port 4000, UTC session timezone alignment, and cold-start retry backoff, plus opportunistic expired-session pruning and hardened reverse-proxy IP extraction.
+- **Container & Render Blueprint Hardening** (`.dockerignore`, `Dockerfile`, `docker/apache.conf`, `docker/php.ini`, `docker/entrypoint.sh`, `render.yaml`):
+  - `.dockerignore` blocks `.env`, `.git`, `storage/`, and `tests/` from production Docker images; container app source is read-only for `www-data`, Apache sets `ServerTokens Prod`, PHP enables production OPcache, container exposes a built-in `HEALTHCHECK`, and `AUTO_MIGRATE=true` runs idempotent migrations automatically on Render Free tier boots.
+  - Ready-to-deploy Render Blueprint (`render.yaml`) wired for Docker Web Service + TiDB Cloud Starter + private Cloudflare R2.
+- **Portable Backup, Integrity Verification, Atomic Restore & Storage Audit** (`src/Services/BackupService.php`, `src/Services/PreflightService.php`, `src/Controllers/SystemController.php`, `/system`):
+  - **Self-Verifying Snapshots**: Exports all 17 user-data tables (excluding `sessions`, `auth_attempts`, and all secrets) with a canonical SHA-256 integrity digest and R2 object manifest, downloadable as `.json.gz` or `.json`.
+  - **Integrity Verification & Atomic Restore**: Non-destructive verification of SHA-256 digests, schema completeness, and foreign-key referential integrity, plus transactional atomic restore with post-restore 1-for-1 row count verification.
+  - **Storage Integrity Audit & Safe Orphan Cleanup**: S3 `ListObjectsV2` integration in `R2Storage` (and `LocalStorage`) cross-checks DB-referenced books/covers against live storage objects and safely prunes unreferenced objects older than a 1-hour grace period.
+  - **Operations CLI Suite**: `bin/preflight.php`, `bin/backup.php`, `bin/restore.php`, and `bin/storage-audit.php`.
 
 ## Documentation
 - Local setup guide: [docs/SETUP_LOCAL.md](docs/SETUP_LOCAL.md)
+- Production deployment (Render + TiDB Cloud + Cloudflare R2): [docs/DEPLOY_PRODUCTION.md](docs/DEPLOY_PRODUCTION.md)
+- Backup, verification & disaster recovery runbook: [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md)
+- Security architecture & hardening checklist: [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md)
 - Cloudflare R2 private bucket & CORS setup: [docs/R2_SETUP.md](docs/R2_SETUP.md)
 - Creating or resetting your 6-digit PIN: [docs/PIN_RESET.md](docs/PIN_RESET.md)

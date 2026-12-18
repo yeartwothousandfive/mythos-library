@@ -55,4 +55,11 @@ interface StorageInterface
      * Deletes an object from storage. Returns true if deleted or already absent.
      */
     public function deleteObject(string $key): bool;
+
+    /**
+     * Lists stored objects under an optional key prefix (used for storage integrity audits & backups).
+     *
+     * @return list<array{key: string, size: int, last_modified: ?int}>
+     */
+    public function listObjects(string $prefix = ''): array;
 }

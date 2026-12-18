@@ -12,6 +12,7 @@ use Mythos\Controllers\LibraryController;
 use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
 use Mythos\Controllers\StatsController;
+use Mythos\Controllers\SystemController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
@@ -25,8 +26,10 @@ use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Repositories\StatsRepository;
+use Mythos\Services\BackupService;
 use Mythos\Services\BookExtractor;
 use Mythos\Services\FileValidator;
+use Mythos\Services\PreflightService;
 use Mythos\Storage\LocalStorage;
 use Mythos\Storage\R2Storage;
 
@@ -148,7 +151,7 @@ function removeDirRecursive(string $dir): void
     @rmdir($dir);
 }
 
-echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2 + Phase 3 + Phase 4 + Phase 5) ===\n\n";
+echo "=== Mythos Library — Automated Test Suite (Phases 1–6) ===\n\n";
 
 // 1. Test open-redirect protection on next path
 echo "1. Auth::sanitizeNextPath()\n";
@@ -283,6 +286,7 @@ try {
     if (in_array('sqlite', PDO::getAvailableDrivers(), true)) {
         $pdo = new PDO('sqlite::memory:');
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, payload TEXT NOT NULL, last_activity INTEGER NOT NULL, expires_at INTEGER NOT NULL)');
         $pdo->exec('CREATE TABLE auth_attempts (id INTEGER PRIMARY KEY, failed_count INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NULL, last_attempt_at INTEGER NULL, last_ip_hash TEXT NULL)');
         $pdo->exec('CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         $pdo->exec('CREATE TABLE series (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
@@ -338,6 +342,9 @@ try {
         $orgCtrl = new OrganizationController($config, $repo, $orgRepo, $view, $readingRepo);
         $annCtrl = new AnnotationController($config, $repo, $annRepo, $view);
         $statsCtrl = new StatsController($config, $repo, $statsRepo, $view);
+        $backupService = new BackupService();
+        $preflightService = new PreflightService();
+        $systemCtrl = new SystemController($config, $pdo, $auth, $repo, $storage, $view, $backupService, $preflightService);
 
         $router = new Router();
         $router->get('/library', [$libCtrl, 'index'], requireAuth: true);
@@ -403,8 +410,16 @@ try {
         $router->post('/history/{id}/delete', [$statsCtrl, 'deleteHistory'], requireAuth: true);
         $router->post('/api/books/{id}/sessions', [$statsCtrl, 'startSession'], requireAuth: true);
         $router->post('/api/books/{id}/sessions/{sessionId}', [$statsCtrl, 'updateSession'], requireAuth: true);
+        // Phase 6 routes
+        $router->get('/system', [$systemCtrl, 'index'], requireAuth: true);
+        $router->get('/system/backup/download', [$systemCtrl, 'downloadBackup'], requireAuth: true);
+        $router->post('/system/backup/verify', [$systemCtrl, 'verifyBackup'], requireAuth: true);
+        $router->post('/system/backup/restore', [$systemCtrl, 'restoreBackup'], requireAuth: true);
+        $router->post('/system/storage/audit', [$systemCtrl, 'auditStorage'], requireAuth: true);
+        $router->post('/system/storage/prune', [$systemCtrl, 'pruneOrphans'], requireAuth: true);
+        $router->post('/system/sessions/prune', [$systemCtrl, 'pruneSessions'], requireAuth: true);
 
-        // Verify unauthenticated blocking on Phase 1, Phase 2, Phase 4 & Phase 5 routes
+        // Verify unauthenticated blocking on Phase 1–6 routes
         assertTrue($router->dispatch(new Request('GET', '/library'), $auth, $view)->status() === 302, 'Unauthenticated GET /library redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'Unauthenticated GET /manage redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/books/1/cover'), $auth, $view)->status() === 302, 'Unauthenticated GET /books/1/cover is blocked');
@@ -416,6 +431,8 @@ try {
         assertTrue($router->dispatch(new Request('GET', '/history'), $auth, $view)->status() === 302, 'Unauthenticated GET /history redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/api/books/1/annotations', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated GET /api/books/1/annotations returns 401 JSON');
         assertTrue($router->dispatch(new Request('POST', '/api/books/1/sessions', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated POST /api/books/1/sessions returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/system'), $auth, $view)->status() === 302, 'Unauthenticated GET /system redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/system/backup/download'), $auth, $view)->status() === 302, 'Unauthenticated GET /system/backup/download redirects to /');
 
         // Unlock with valid 6-digit PIN
         $loginResult = $auth->attemptLogin('482913', '203.0.113.5');
@@ -1093,6 +1110,241 @@ try {
         $delHistRes = $router->dispatch(new Request('POST', "/history/{$sDay0}/delete", [], ['_csrf' => $csrf, 'return_to' => '/history']), $auth, $view);
         assertTrue($delHistRes->status() === 302 && $statsRepo->overview($refNow)['reading']['total_sessions'] === 7, 'Removes a single reading history entry cleanly');
 
+        // =========================================================================
+        // 11. Phase 6: Production Hardening, Backup/Restore Verification & Storage Audit
+        // =========================================================================
+        echo "\n11. Phase 6 Production Hardening, Backup/Restore Verification & Storage Audit\n";
+
+        // 11a. Security headers (HSTS, X-Robots-Tag, COOP, CORP)
+        Response::setProductionHttps(false);
+        $localResp = Response::html('<p>ok</p>');
+        assertTrue($localResp->header('Strict-Transport-Security') === null, 'Omits HSTS on non-production HTTP responses');
+        assertTrue($localResp->header('X-Robots-Tag') === 'noindex, nofollow, noarchive', 'Sets X-Robots-Tag noindex/nofollow/noarchive on all responses');
+        assertTrue($localResp->header('Cross-Origin-Opener-Policy') === 'same-origin' && $localResp->header('Cross-Origin-Resource-Policy') === 'same-origin', 'Sets COOP and CORP same-origin headers');
+
+        Response::setProductionHttps(true);
+        $prodResp = Response::html('<p>ok</p>');
+        assertTrue(str_contains((string) $prodResp->header('Strict-Transport-Security'), 'max-age=31536000'), 'Emits HSTS header in production HTTPS mode');
+        Response::setProductionHttps(false);
+
+        // 11b. Hardened reverse-proxy IP extraction & Config helpers
+        assertTrue(
+            Request::extractClientIp('10.0.0.1', ['x-forwarded-for' => '1.2.3.4, 198.51.100.42, 10.0.0.5']) === '198.51.100.42',
+            'Selects rightmost public IP from X-Forwarded-For (resists spoofed leftmost IP)'
+        );
+        assertTrue(
+            Request::extractClientIp('10.0.0.1', ['cf-connecting-ip' => '203.0.113.9', 'x-forwarded-for' => '1.2.3.4']) === '203.0.113.9',
+            'Prefers CF-Connecting-IP edge header when present'
+        );
+
+        $weakCfg = Config::fromArray(dirname(__DIR__), [
+            'APP_ENV' => 'production',
+            'APP_URL' => 'http://example.com',
+            'APP_KEY' => 'replace_with_64_char_random_hex_string',
+            'AUTO_MIGRATE' => 'true',
+        ]);
+        assertTrue(!$weakCfg->isStrongAppKey(), 'Detects placeholder APP_KEY as weak');
+        assertTrue($weakCfg->autoMigrate() === true && $weakCfg->forceHttps() === true, 'Parses AUTO_MIGRATE and production FORCE_HTTPS defaults');
+
+        $prodPreflightWeak = $preflightService->run($weakCfg, $pdo, new R2Storage('', '', '', ''), false, false);
+        assertTrue($prodPreflightWeak['overall'] === 'fail' && $prodPreflightWeak['failed'] >= 3, 'Preflight flags missing PIN, weak APP_KEY, and missing R2 in production');
+
+        $strongProdCfg = Config::fromArray(dirname(__DIR__), [
+            'APP_ENV' => 'production',
+            'APP_URL' => 'https://mythos.onrender.com',
+            'APP_KEY' => bin2hex(random_bytes(32)),
+            'PIN_HASH_B64' => base64_encode($rawHash),
+            'R2_ENDPOINT' => 'https://acct123.r2.cloudflarestorage.com',
+            'R2_BUCKET' => 'mythos-private',
+            'R2_ACCESS_KEY_ID' => 'AKIAEXAMPLE',
+            'R2_SECRET_ACCESS_KEY' => 'secret-value',
+        ]);
+        $strongProdStorage = new R2Storage(
+            $strongProdCfg->r2Endpoint(),
+            $strongProdCfg->r2Bucket(),
+            $strongProdCfg->r2AccessKeyId(),
+            $strongProdCfg->r2SecretAccessKey()
+        );
+        $prodPreflightOk = $preflightService->run($strongProdCfg, $pdo, $strongProdStorage, true, false);
+        assertTrue($prodPreflightOk['overall'] === 'pass' && $prodPreflightOk['failed'] === 0, 'Preflight passes cleanly with hardened production configuration');
+
+        // 11c. R2 ListObjectsV2 XML parser (including pagination & XXE safety)
+        $sampleListXml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>mythos-private</Name>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok-next-page</NextContinuationToken>
+  <Contents>
+    <Key>books/2026/05/sample.epub</Key>
+    <LastModified>2026-05-01T12:00:00.000Z</LastModified>
+    <Size>45678</Size>
+  </Contents>
+  <Contents>
+    <Key>covers/2026/05/cover.png</Key>
+    <LastModified>2026-05-02T12:00:00.000Z</LastModified>
+    <Size>1234</Size>
+  </Contents>
+</ListBucketResult>
+XML;
+        $parsedList = R2Storage::parseListObjectsV2Xml($sampleListXml);
+        assertTrue(
+            count($parsedList['objects']) === 2
+            && $parsedList['objects'][0]['key'] === 'books/2026/05/sample.epub'
+            && $parsedList['objects'][0]['size'] === 45678
+            && $parsedList['is_truncated'] === true
+            && $parsedList['next_token'] === 'tok-next-page',
+            'Parses R2 ListObjectsV2 XML with sizes, timestamps, and continuation token'
+        );
+
+        // 11d. Session pruning
+        $pdo->exec("INSERT INTO sessions (id, payload, last_activity, expires_at) VALUES ('sess-expired', 'x', 100, 200), ('sess-active', 'y', " . time() . ', ' . (time() + 900) . ')');
+        $prunedSess = $auth->pruneExpiredSessions();
+        assertTrue($prunedSess === 1 && (int) $pdo->query('SELECT COUNT(*) FROM sessions')->fetchColumn() === 1, 'Prunes expired sessions while preserving active sessions');
+
+        // 11e. Full Backup Export, Gzip Round-Trip, Tamper & Referential Verification
+        $snapshot = $backupService->exportSnapshot($pdo, ['test' => true]);
+        assertTrue($snapshot['format'] === BackupService::FORMAT_VERSION, 'Exports snapshot with canonical format version');
+        assertTrue(!isset($snapshot['tables']['sessions']) && !isset($snapshot['tables']['auth_attempts']), 'Snapshot excludes ephemeral sessions and auth_attempts tables');
+        assertTrue(preg_match('/^[a-f0-9]{64}$/', (string) $snapshot['integrity_sha256']) === 1, 'Snapshot includes 64-hex SHA-256 integrity digest');
+        assertTrue(($snapshot['counts']['books'] ?? 0) === 3 && ($snapshot['counts']['highlights'] ?? 0) >= 1 && ($snapshot['counts']['notes'] ?? 0) >= 2, 'Snapshot captures books, highlights, and notes counts');
+
+        $gzBytes = BackupService::encodeSnapshot($snapshot, true);
+        $decodedFromGz = BackupService::decodeSnapshot($gzBytes);
+        $verifyOk = $backupService->verifySnapshot($decodedFromGz);
+        assertTrue($verifyOk['ok'] === true && $verifyOk['digest_valid'] === true, 'Gzip encode/decode round-trip passes SHA-256 and FK verification');
+
+        // Tamper detection
+        $tampered = $decodedFromGz;
+        $tampered['tables']['books'][0]['title'] = 'Tampered Title';
+        $verifyTampered = $backupService->verifySnapshot($tampered);
+        assertTrue($verifyTampered['ok'] === false && $verifyTampered['digest_valid'] === false, 'Verification rejects tampered backup snapshot');
+
+        // Referential integrity detection (even if digest recomputed!)
+        $brokenFk = $decodedFromGz;
+        $brokenFk['tables']['bookmarks'][] = [
+            'id' => 9999,
+            'book_id' => 999999,
+            'book_file_id' => null,
+            'format' => 'epub',
+            'label' => 'Broken FK',
+            'position_json' => '{}',
+            'location_label' => 'X',
+            'created_at' => '2026-05-01 00:00:00',
+        ];
+        $brokenFk['integrity_sha256'] = BackupService::computeTablesDigest($brokenFk['tables']);
+        $verifyBrokenFk = $backupService->verifySnapshot($brokenFk);
+        assertTrue($verifyBrokenFk['ok'] === false && $verifyBrokenFk['digest_valid'] === true, 'Verification catches broken foreign-key references');
+
+        // Dry-run restore does not mutate DB
+        $dryRes = $backupService->restoreSnapshot($pdo, $decodedFromGz, true);
+        assertTrue($dryRes['ok'] === true && $dryRes['dry_run'] === true, 'Dry-run restore validates without mutating database');
+
+        // 11f. Destructive Wipe -> Atomic Restore -> 1-for-1 Post-Restore Verification
+        $origOverview = $statsRepo->overview($refNow);
+        $pdo->exec('PRAGMA foreign_keys = OFF');
+        $pdo->exec('DELETE FROM highlights');
+        $pdo->exec('DELETE FROM notes');
+        $pdo->exec('DELETE FROM reading_history');
+        $pdo->exec('DELETE FROM books');
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        assertTrue($repo->countBooks() === 0, 'Simulated data loss empties books table prior to restore drill');
+
+        $restoreRes = $backupService->restoreSnapshot($pdo, $decodedFromGz, false);
+        assertTrue($restoreRes['ok'] === true && $restoreRes['verified_counts']['books'] === 3, 'Atomic restore recovers all books and verifies row counts 1-for-1');
+        $postOverview = $statsRepo->overview($refNow);
+        assertTrue(
+            $postOverview['catalog']['total_books'] === $origOverview['catalog']['total_books']
+            && $postOverview['annotations']['total'] === $origOverview['annotations']['total']
+            && $postOverview['reading']['total_sessions'] === $origOverview['reading']['total_sessions']
+            && (int) $pdo->query('SELECT COUNT(*) FROM sessions')->fetchColumn() === 1,
+            'Post-restore catalog, annotations, reading sessions match 1-for-1 and active session is preserved'
+        );
+
+        // 11g. Storage Integrity Audit & Safe Orphan Pruning
+        // Attach real storage files for one book so we test matched + missing + old orphan + fresh orphan
+        $b1Data = $repo->findBookById($b1);
+        $b1FileKey = (string) $b1Data['files'][0]['storage_key'];
+        $storage->putObject($b1FileKey, 'dummy-epub-bytes-for-audit', 'application/epub+zip');
+        $oldOrphanKey = 'books/2025/01/abandoned-orphan.epub';
+        $freshOrphanKey = 'books/2026/12/in-flight-upload.epub';
+        $storage->putObject($oldOrphanKey, 'abandoned-bytes', 'application/epub+zip');
+        $storage->putObject($freshOrphanKey, 'in-flight-bytes', 'application/epub+zip');
+        // Backdate old orphan so it exceeds 1-hour grace period while fresh orphan stays protected
+        touch($tmpDir . '/storage/' . $oldOrphanKey, time() - 7200);
+
+        $auditBefore = $backupService->auditStorage($pdo, $storage);
+        assertTrue(
+            $auditBefore['matched_count'] === 1
+            && count($auditBefore['missing_in_storage']) === 2
+            && count($auditBefore['orphaned_in_storage']) === 2,
+            'Storage audit accurately detects matched, missing, and orphaned objects'
+        );
+
+        $pruneResult = $backupService->pruneOrphanedObjects($pdo, $storage, 3600);
+        assertTrue(
+            $pruneResult['deleted_count'] === 1
+            && $pruneResult['skipped_recent_count'] === 1
+            && $storage->headObject($oldOrphanKey) === null
+            && $storage->headObject($freshOrphanKey) !== null
+            && $storage->headObject($b1FileKey) !== null,
+            'Orphan cleanup deletes only old unreferenced objects while protecting fresh uploads and live books'
+        );
+
+        // 11h. Authenticated /system Web UI, Backup Download & Restore Form Protection
+        $sysPage = $router->dispatch(new Request('GET', '/system'), $auth, $view);
+        assertTrue(
+            $sysPage->status() === 200
+            && str_contains($sysPage->body(), 'Production Readiness Checklist')
+            && str_contains($sysPage->body(), 'Atomic Database Restore')
+            && !str_contains($sysPage->body(), 'style="'),
+            'GET /system renders diagnostics & backup UI without CSP-violating inline styles'
+        );
+
+        $dlBackupRes = $router->dispatch(new Request('GET', '/system/backup/download'), $auth, $view);
+        $dlDecoded = BackupService::decodeSnapshot($dlBackupRes->body());
+        assertTrue(
+            $dlBackupRes->status() === 200
+            && str_contains((string) $dlBackupRes->header('Content-Disposition'), 'mythos-library-backup-')
+            && $backupService->verifySnapshot($dlDecoded)['ok'] === true,
+            'GET /system/backup/download streams valid verifiable gzipped snapshot'
+        );
+
+        // Verify upload via /system/backup/verify
+        $tmpBackupFile = $tmpDir . '/upload-backup.json.gz';
+        file_put_contents($tmpBackupFile, $dlBackupRes->body());
+        $verifyWebRes = $router->dispatch(
+            new Request('POST', '/system/backup/verify', [], ['_csrf' => $csrf], [], '127.0.0.1', false, null, [
+                'backup_file' => [
+                    'name' => 'upload-backup.json.gz',
+                    'tmp_name' => $tmpBackupFile,
+                    'size' => filesize($tmpBackupFile),
+                    'error' => UPLOAD_ERR_OK,
+                ],
+            ]),
+            $auth,
+            $view
+        );
+        assertTrue(
+            $verifyWebRes->status() === 200 && str_contains($verifyWebRes->body(), 'Backup Verified Cleanly'),
+            'POST /system/backup/verify validates uploaded backup file and renders report'
+        );
+
+        // Restore rejects missing confirmation phrase
+        $restoreDenied = $router->dispatch(
+            new Request('POST', '/system/backup/restore', [], ['_csrf' => $csrf, 'confirm_replace' => '1', 'confirm_phrase' => 'WRONG']),
+            $auth,
+            $view
+        );
+        assertTrue($restoreDenied->status() === 302, 'POST /system/backup/restore blocks restore without RESTORE confirmation');
+
+        // Storage audit endpoint renders audit report
+        $auditWebRes = $router->dispatch(new Request('POST', '/system/storage/audit', [], ['_csrf' => $csrf]), $auth, $view);
+        assertTrue(
+            $auditWebRes->status() === 200 && str_contains($auditWebRes->body(), 'Database References'),
+            'POST /system/storage/audit renders live storage integrity report'
+        );
+
         // Lock destroys session and blocks again
         $auth->lock();
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'After lock(), GET /manage is immediately blocked again');
@@ -1104,6 +1356,8 @@ try {
         assertTrue($router->dispatch(new Request('GET', '/stats'), $auth, $view)->status() === 302, 'After lock(), GET /stats is immediately blocked');
         assertTrue($router->dispatch(new Request('GET', '/history'), $auth, $view)->status() === 302, 'After lock(), GET /history is immediately blocked');
         assertTrue($router->dispatch(new Request('POST', "/api/books/{$b1}/sessions", [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), POST /api/books/{id}/sessions returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/system'), $auth, $view)->status() === 302, 'After lock(), GET /system is immediately blocked');
+        assertTrue($router->dispatch(new Request('GET', '/system/backup/download'), $auth, $view)->status() === 302, 'After lock(), GET /system/backup/download is immediately blocked');
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }

@@ -7,6 +7,7 @@ namespace Mythos\Core;
 final class Response
 {
     private static ?string $extraConnectSrc = null;
+    private static bool $productionHttps = false;
 
     private int $status;
     /** @var array<string, string> */
@@ -16,6 +17,11 @@ final class Response
     public static function setExtraConnectSrc(?string $origin): void
     {
         self::$extraConnectSrc = ($origin !== null && $origin !== '') ? $origin : null;
+    }
+
+    public static function setProductionHttps(bool $enabled): void
+    {
+        self::$productionHttps = $enabled;
     }
 
     /**
@@ -172,13 +178,22 @@ final class Response
             $connectSrc .= ' ' . self::$extraConnectSrc;
         }
 
-        return [
+        $headers = [
             'X-Frame-Options' => 'DENY',
             'X-Content-Type-Options' => 'nosniff',
             'Referrer-Policy' => 'no-referrer',
             'Permissions-Policy' => 'camera=(), microphone=(), geolocation=()',
+            'X-Robots-Tag' => 'noindex, nofollow, noarchive',
+            'Cross-Origin-Opener-Policy' => 'same-origin',
+            'Cross-Origin-Resource-Policy' => 'same-origin',
             'Content-Security-Policy' =>
                 "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src {$connectSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         ];
+
+        if (self::$productionHttps) {
+            $headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+        }
+
+        return $headers;
     }
 }

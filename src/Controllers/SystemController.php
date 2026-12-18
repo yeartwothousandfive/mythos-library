@@ -1,0 +1,368 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mythos\Controllers;
+
+use Mythos\Config\Config;
+use Mythos\Core\Auth;
+use Mythos\Core\Csrf;
+use Mythos\Core\Flash;
+use Mythos\Core\Request;
+use Mythos\Core\Response;
+use Mythos\Core\View;
+use Mythos\Repositories\BookRepository;
+use Mythos\Services\BackupService;
+use Mythos\Services\FileValidator;
+use Mythos\Services\PreflightService;
+use Mythos\Storage\StorageInterface;
+use PDO;
+use Throwable;
+
+/**
+ * Phase 6 — Production Diagnostics, Backup/Restore Verification, Storage Audit & Maintenance.
+ * Strictly PIN-protected behind Router's authentication guard.
+ */
+final class SystemController
+{
+    private const MAX_BACKUP_UPLOAD_BYTES = 26214400; // 25 MB max JSON/GZIP metadata backup upload
+
+    private Config $config;
+    private PDO $pdo;
+    private Auth $auth;
+    private BookRepository $books;
+    private StorageInterface $storage;
+    private BackupService $backup;
+    private PreflightService $preflight;
+    private View $view;
+
+    public function __construct(
+        Config $config,
+        PDO $pdo,
+        Auth $auth,
+        BookRepository $books,
+        StorageInterface $storage,
+        View $view,
+        ?BackupService $backup = null,
+        ?PreflightService $preflight = null
+    ) {
+        $this->config = $config;
+        $this->pdo = $pdo;
+        $this->auth = $auth;
+        $this->books = $books;
+        $this->storage = $storage;
+        $this->view = $view;
+        $this->backup = $backup ?? new BackupService();
+        $this->preflight = $preflight ?? new PreflightService();
+    }
+
+    /**
+     * GET /system — System Diagnostics, Backup/Restore & Storage Integrity page.
+     */
+    public function index(Request $request): Response
+    {
+        return $this->renderSystemPage($request);
+    }
+
+    /**
+     * GET /system/backup/download[?format=json|gz] — Downloads a verified snapshot of the library database.
+     */
+    public function downloadBackup(Request $request): Response
+    {
+        $wantPlain = strtolower((string) ($request->query('format') ?? 'gz')) === 'json';
+        $useGzip = !$wantPlain && function_exists('gzencode');
+
+        $snapshot = $this->backup->exportSnapshot($this->pdo, [
+            'app_env' => $this->config->appEnv(),
+            'storage_backend' => $this->storage->backendName(),
+        ]);
+        $bytes = BackupService::encodeSnapshot($snapshot, $useGzip);
+
+        $stamp = gmdate('Ymd-His');
+        $ext = $useGzip ? 'json.gz' : 'json';
+        $filename = "mythos-library-backup-{$stamp}.{$ext}";
+        $mime = $useGzip ? 'application/gzip' : 'application/json; charset=UTF-8';
+
+        return Response::binary($bytes, $mime, [
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
+            'X-Backup-SHA256' => (string) $snapshot['integrity_sha256'],
+        ]);
+    }
+
+    /**
+     * POST /system/backup/verify — Non-destructively verifies an uploaded backup file.
+     */
+    public function verifyBackup(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        $upload = $this->readUploadedBackup($request);
+        if ($upload['error'] !== null) {
+            Flash::set('error', $upload['error']);
+            return Response::redirect('/system');
+        }
+
+        try {
+            $snapshot = BackupService::decodeSnapshot((string) $upload['bytes']);
+            $report = $this->backup->verifySnapshot($snapshot);
+            $report['filename'] = $upload['filename'];
+        } catch (Throwable $e) {
+            $report = [
+                'ok' => false,
+                'filename' => $upload['filename'],
+                'format' => 'invalid',
+                'exported_at' => '',
+                'digest_valid' => false,
+                'counts' => [],
+                'total_rows' => 0,
+                'storage_objects' => 0,
+                'book_files_bytes' => 0,
+                'errors' => [$e->getMessage()],
+                'warnings' => [],
+            ];
+        }
+
+        return $this->renderSystemPage($request, verifyReport: $report);
+    }
+
+    /**
+     * POST /system/backup/restore — Atomically restores a verified backup after explicit confirmation.
+     */
+    public function restoreBackup(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Restore aborted.');
+            return Response::redirect('/system');
+        }
+
+        $confirmCheck = $request->post('confirm_replace') === '1';
+        $confirmWord = strtoupper(trim((string) ($request->post('confirm_phrase') ?? '')));
+        if (!$confirmCheck || $confirmWord !== 'RESTORE') {
+            Flash::set('error', 'Restore cancelled: tick the confirmation box and type RESTORE to proceed.');
+            return Response::redirect('/system');
+        }
+
+        $upload = $this->readUploadedBackup($request);
+        if ($upload['error'] !== null) {
+            Flash::set('error', $upload['error']);
+            return Response::redirect('/system');
+        }
+
+        try {
+            $snapshot = BackupService::decodeSnapshot((string) $upload['bytes']);
+            $result = $this->backup->restoreSnapshot($this->pdo, $snapshot, false);
+
+            if (!$result['ok']) {
+                Flash::set('error', 'Backup verification failed — database was not modified: ' . implode(' ', $result['errors']));
+                return Response::redirect('/system');
+            }
+
+            $booksCount = (int) ($result['verified_counts']['books'] ?? 0);
+            $totalRows = (int) $result['total_rows'];
+            Flash::set(
+                'success',
+                sprintf(
+                    'Library restored and verified cleanly: %d book(s), %d total database row(s). Run a Storage Integrity Audit below to confirm all R2 files are present.',
+                    $booksCount,
+                    $totalRows
+                )
+            );
+        } catch (Throwable $e) {
+            error_log('[Mythos Backup Restore] ' . $e->getMessage());
+            Flash::set('error', 'Restore failed safely (no partial changes applied): ' . $e->getMessage());
+        }
+
+        return Response::redirect('/system');
+    }
+
+    /**
+     * POST /system/storage/audit — Compares database records against live storage objects.
+     */
+    public function auditStorage(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        $auditError = null;
+        $auditReport = null;
+
+        if (!$this->storage->isConfigured()) {
+            $auditError = 'Storage backend is not configured yet.';
+        } else {
+            try {
+                $auditReport = $this->backup->auditStorage($this->pdo, $this->storage);
+            } catch (Throwable $e) {
+                error_log('[Mythos Storage Audit] ' . $e->getMessage());
+                $auditError = 'Storage audit failed: ' . $e->getMessage();
+            }
+        }
+
+        return $this->renderSystemPage($request, auditReport: $auditReport, auditError: $auditError);
+    }
+
+    /**
+     * POST /system/storage/prune — Deletes unreferenced storage objects older than 1 hour.
+     */
+    public function pruneOrphans(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        if (!$this->storage->isConfigured()) {
+            Flash::set('error', 'Storage backend is not configured.');
+            return Response::redirect('/system');
+        }
+
+        try {
+            $result = $this->backup->pruneOrphanedObjects($this->pdo, $this->storage, 3600);
+            if ($result['deleted_count'] === 0 && $result['skipped_recent_count'] === 0) {
+                Flash::set('info', 'No orphaned storage objects were found.');
+            } elseif ($result['deleted_count'] === 0 && $result['skipped_recent_count'] > 0) {
+                Flash::set(
+                    'info',
+                    sprintf(
+                        'Skipped %d recent unreferenced object(s) (< 1 hour old) to protect in-progress uploads.',
+                        $result['skipped_recent_count']
+                    )
+                );
+            } else {
+                Flash::set(
+                    'success',
+                    sprintf(
+                        'Removed %d orphaned storage object(s), reclaiming %s.',
+                        $result['deleted_count'],
+                        FileValidator::formatBytes($result['reclaimed_bytes'])
+                    )
+                );
+            }
+        } catch (Throwable $e) {
+            error_log('[Mythos Storage Prune] ' . $e->getMessage());
+            Flash::set('error', 'Could not prune orphaned storage objects: ' . $e->getMessage());
+        }
+
+        return Response::redirect('/system');
+    }
+
+    /**
+     * POST /system/sessions/prune — Deletes expired rows from the sessions table.
+     */
+    public function pruneSessions(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        try {
+            $removed = $this->auth->pruneExpiredSessions();
+            Flash::set(
+                'success',
+                $removed > 0
+                    ? "Removed {$removed} expired session record(s)."
+                    : 'No expired sessions needed cleanup.'
+            );
+        } catch (Throwable $e) {
+            error_log('[Mythos Session Prune] ' . $e->getMessage());
+            Flash::set('error', 'Failed to prune expired sessions.');
+        }
+
+        return Response::redirect('/system');
+    }
+
+    /**
+     * @param array<string, mixed>|null $verifyReport
+     * @param array<string, mixed>|null $auditReport
+     */
+    private function renderSystemPage(
+        Request $request,
+        ?array $verifyReport = null,
+        ?array $auditReport = null,
+        ?string $auditError = null
+    ): Response {
+        $preflight = $this->preflight->run(
+            $this->config,
+            $this->pdo,
+            $this->storage,
+            $request->isHttps(),
+            false
+        );
+
+        $usedBytes = 0;
+        $bookCount = 0;
+        try {
+            $usedBytes = $this->books->totalStorageUsedBytes();
+            $bookCount = $this->books->countBooks();
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        $maxBytes = $this->config->r2MaxStorageBytes();
+        $percentUsed = $maxBytes > 0 ? min(100.0, round(($usedBytes / $maxBytes) * 100, 1)) : 0.0;
+
+        $html = $this->view->render('system/index', [
+            'pageTitle' => 'System & Backup — Mythos Library',
+            'activeNav' => 'system',
+            'csrfToken' => Csrf::token(),
+            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
+            'flashes' => Flash::consume(),
+            'preflight' => $preflight,
+            'bookCount' => $bookCount,
+            'usedBytes' => $usedBytes,
+            'maxBytes' => $maxBytes,
+            'percentUsed' => $percentUsed,
+            'storageConfigured' => $this->storage->isConfigured(),
+            'storageBackend' => $this->storage->backendName(),
+            'verifyReport' => $verifyReport,
+            'auditReport' => $auditReport,
+            'auditError' => $auditError,
+        ], 'layouts/base');
+
+        return Response::html($html);
+    }
+
+    /**
+     * @return array{bytes: ?string, filename: string, error: ?string}
+     */
+    private function readUploadedBackup(Request $request): array
+    {
+        $file = $request->file('backup_file');
+        if ($file === null || !isset($file['error'])) {
+            return ['bytes' => null, 'filename' => '', 'error' => 'Please choose a .json or .json.gz backup file.'];
+        }
+
+        $errCode = (int) $file['error'];
+        if ($errCode === UPLOAD_ERR_NO_FILE) {
+            return ['bytes' => null, 'filename' => '', 'error' => 'Please choose a .json or .json.gz backup file.'];
+        }
+        if ($errCode !== UPLOAD_ERR_OK) {
+            return ['bytes' => null, 'filename' => '', 'error' => 'Backup file upload failed (code ' . $errCode . ').'];
+        }
+
+        $tmpPath = (string) ($file['tmp_name'] ?? '');
+        $name = FileValidator::sanitizeFilename((string) ($file['name'] ?? 'backup.json'));
+        $size = (int) ($file['size'] ?? 0);
+
+        if ($size <= 0 || $size > self::MAX_BACKUP_UPLOAD_BYTES) {
+            return ['bytes' => null, 'filename' => $name, 'error' => 'Backup file must be between 1 byte and 25 MB.'];
+        }
+
+        if ($tmpPath === '' || !is_file($tmpPath) || !is_readable($tmpPath)) {
+            return ['bytes' => null, 'filename' => $name, 'error' => 'Unable to read uploaded backup file.'];
+        }
+
+        $bytes = file_get_contents($tmpPath);
+        if (!is_string($bytes) || $bytes === '') {
+            return ['bytes' => null, 'filename' => $name, 'error' => 'Uploaded backup file is empty.'];
+        }
+
+        return ['bytes' => $bytes, 'filename' => $name, 'error' => null];
+    }
+}

@@ -206,6 +206,114 @@ final class R2Storage implements StorageInterface
     }
 
     /**
+     * Lists objects in the private R2 bucket using S3 ListObjectsV2 (automatically paginates).
+     *
+     * @return list<array{key: string, size: int, last_modified: ?int}>
+     */
+    public function listObjects(string $prefix = ''): array
+    {
+        $this->assertConfigured();
+
+        $objects = [];
+        $continuationToken = null;
+        $maxPages = 200;
+
+        for ($page = 0; $page < $maxPages; $page++) {
+            $query = [
+                'list-type' => '2',
+                'max-keys' => '1000',
+            ];
+            $cleanPrefix = ltrim($prefix, '/');
+            if ($cleanPrefix !== '') {
+                $query['prefix'] = $cleanPrefix;
+            }
+            if ($continuationToken !== null && $continuationToken !== '') {
+                $query['continuation-token'] = $continuationToken;
+            }
+
+            $result = $this->signedRequest('GET', '', '', [], null, $query);
+            if ($result['status'] < 200 || $result['status'] >= 300) {
+                throw new RuntimeException('R2 ListObjectsV2 failed with HTTP status ' . $result['status']);
+            }
+
+            $parsed = self::parseListObjectsV2Xml($result['body']);
+            foreach ($parsed['objects'] as $obj) {
+                $objects[] = $obj;
+            }
+
+            if (!$parsed['is_truncated'] || $parsed['next_token'] === null) {
+                break;
+            }
+            $continuationToken = $parsed['next_token'];
+        }
+
+        return $objects;
+    }
+
+    /**
+     * Safely parses an S3/R2 ListObjectsV2 XML response without external entity resolution.
+     *
+     * @return array{objects: list<array{key: string, size: int, last_modified: ?int}>, is_truncated: bool, next_token: ?string}
+     */
+    public static function parseListObjectsV2Xml(string $xml): array
+    {
+        $prevUseErrors = libxml_use_internal_errors(true);
+        try {
+            $doc = new \DOMDocument();
+            if ($xml === '' || !$doc->loadXML($xml, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+                return ['objects' => [], 'is_truncated' => false, 'next_token' => null];
+            }
+
+            $objects = [];
+            $contentsNodes = $doc->getElementsByTagName('Contents');
+            foreach ($contentsNodes as $node) {
+                if (!$node instanceof \DOMElement) {
+                    continue;
+                }
+                $keyNode = $node->getElementsByTagName('Key')->item(0);
+                if ($keyNode === null) {
+                    continue;
+                }
+                $key = (string) $keyNode->textContent;
+                if ($key === '') {
+                    continue;
+                }
+                $sizeNode = $node->getElementsByTagName('Size')->item(0);
+                $modNode = $node->getElementsByTagName('LastModified')->item(0);
+                $lastModTs = null;
+                if ($modNode !== null && trim((string) $modNode->textContent) !== '') {
+                    $parsedTs = strtotime(trim((string) $modNode->textContent));
+                    if ($parsedTs !== false) {
+                        $lastModTs = $parsedTs;
+                    }
+                }
+                $objects[] = [
+                    'key' => $key,
+                    'size' => $sizeNode !== null ? max(0, (int) $sizeNode->textContent) : 0,
+                    'last_modified' => $lastModTs,
+                ];
+            }
+
+            $truncNode = $doc->getElementsByTagName('IsTruncated')->item(0);
+            $isTruncated = $truncNode !== null && strtolower(trim((string) $truncNode->textContent)) === 'true';
+
+            $tokenNode = $doc->getElementsByTagName('NextContinuationToken')->item(0);
+            $nextToken = $tokenNode !== null && trim((string) $tokenNode->textContent) !== ''
+                ? trim((string) $tokenNode->textContent)
+                : null;
+
+            return [
+                'objects' => $objects,
+                'is_truncated' => $isTruncated,
+                'next_token' => $nextToken,
+            ];
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($prevUseErrors);
+        }
+    }
+
+    /**
      * @param array<string, string> $headersToSign
      * @param array<string, string> $extraQuery
      */
@@ -261,6 +369,7 @@ final class R2Storage implements StorageInterface
     /**
      * @param array<string, string> $extraHeaders
      * @param resource|null $outputFileHandle
+     * @param array<string, string> $queryParams
      * @return array{status: int, headers: array<string, string>, body: string}
      */
     private function signedRequest(
@@ -268,7 +377,8 @@ final class R2Storage implements StorageInterface
         string $key,
         string $body = '',
         array $extraHeaders = [],
-        $outputFileHandle = null
+        $outputFileHandle = null,
+        array $queryParams = []
     ): array {
         if (!function_exists('curl_init')) {
             throw new RuntimeException('PHP cURL extension is required for Cloudflare R2 storage.');
@@ -281,7 +391,8 @@ final class R2Storage implements StorageInterface
         $payloadHash = hash('sha256', $body);
 
         $canonicalUri = $this->canonicalUri($key);
-        $url = $this->endpoint . $canonicalUri;
+        $canonicalQuery = $queryParams !== [] ? self::buildCanonicalQuery($queryParams) : '';
+        $url = $this->endpoint . $canonicalUri . ($canonicalQuery !== '' ? '?' . $canonicalQuery : '');
 
         $headers = [
             'host' => $this->hostHeader,
@@ -302,7 +413,7 @@ final class R2Storage implements StorageInterface
         $canonicalRequest = implode("\n", [
             strtoupper($method),
             $canonicalUri,
-            '',
+            $canonicalQuery,
             $canonicalHeaders,
             $signedHeaders,
             $payloadHash,
@@ -358,12 +469,16 @@ final class R2Storage implements StorageInterface
         $result = curl_exec($ch);
         if ($result === false) {
             $err = curl_error($ch);
-            curl_close($ch);
+            if (PHP_VERSION_ID < 80500) {
+                curl_close($ch);
+            }
             throw new RuntimeException('Cloudflare R2 network error: ' . $err);
         }
 
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        if (PHP_VERSION_ID < 80500) {
+            curl_close($ch);
+        }
 
         return [
             'status' => $status,
@@ -395,7 +510,11 @@ final class R2Storage implements StorageInterface
 
     private function canonicalUri(string $key): string
     {
-        $segments = array_map('rawurlencode', explode('/', ltrim($key, '/')));
+        $trimmed = ltrim($key, '/');
+        if ($trimmed === '') {
+            return '/' . rawurlencode($this->bucket);
+        }
+        $segments = array_map('rawurlencode', explode('/', $trimmed));
         return '/' . rawurlencode($this->bucket) . '/' . implode('/', $segments);
     }
 

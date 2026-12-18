@@ -1,0 +1,14 @@
+# Never copy secrets, git metadata, local storage, or test artifacts into Docker images
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+storage/
+tests/
+docker-compose.yml
+*.log
+*.json.gz
+*.sql.gz
+.DS_Store
+Thumbs.db

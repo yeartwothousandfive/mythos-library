@@ -43,9 +43,10 @@ docker compose exec app php bin/migrate.php
 ### 5. Open Mythos Library
 Visit **http://localhost:8080** in your browser and unlock with your 6-digit PIN.
 
-### 6. Run the automated Phase 1 tests
+### 6. Run the automated test suite & preflight check
 ```bash
 docker compose exec app php tests/run.php
+docker compose exec app php bin/preflight.php
 ```
 
 ---
@@ -65,11 +66,12 @@ If you have PHP 8.3+ and a MySQL/MariaDB or TiDB Cloud Starter database ready:
    ```bash
    php bin/migrate.php
    ```
-4. Start PHP's built-in development server (pointing strictly at `public/`):
+4. Start PHP's built-in development server (pointing strictly at `public/` with the dev router for exact MIME types):
    ```bash
-   php -S localhost:8080 -t public
+   php -S 127.0.0.1:8080 -t public bin/dev-router.php
    ```
-5. Run tests:
+5. Run tests & preflight check:
    ```bash
    php tests/run.php
+   php bin/preflight.php
    ```
