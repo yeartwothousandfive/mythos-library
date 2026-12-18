@@ -625,7 +625,7 @@ final class OrganizationRepository
             "SELECT a.id, a.name, COUNT(DISTINCT ba.book_id) AS book_count
              FROM `authors` a
              INNER JOIN `book_authors` ba ON ba.author_id = a.id
-             GROUP BY a.id, a.name
+             GROUP BY a.id, a.name, a.sort_name
              ORDER BY LOWER(COALESCE(NULLIF(a.sort_name, ''), a.name)) ASC"
         );
         $authors = $authorsStmt !== false ? $authorsStmt->fetchAll(PDO::FETCH_ASSOC) : [];
@@ -765,7 +765,7 @@ final class OrganizationRepository
 
     private function countTable(string $table): int
     {
-        $allowed = ['collections', 'series', 'authors', 'genres', 'tags'];
+        $allowed = ['collections', 'smart_shelves', 'series', 'authors', 'genres', 'tags'];
         if (!in_array($table, $allowed, true)) {
             return 0;
         }
@@ -947,7 +947,7 @@ final class OrganizationRepository
         }
         $ph = implode(',', array_fill(0, count($authorIds), '?'));
         $stmt = $this->pdo->prepare(
-            "SELECT DISTINCT ba.author_id, b.id, b.title, b.cover_storage_key
+            "SELECT DISTINCT ba.author_id, b.id, b.title, b.cover_storage_key, b.created_at
              FROM `book_authors` ba
              INNER JOIN `books` b ON b.id = ba.book_id
              WHERE ba.author_id IN ({$ph})

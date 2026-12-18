@@ -1915,6 +1915,21 @@ XML;
         );
 
         // Cleanup smart shelf
+        assertTrue(($orgRepo->hubCounts()['smart_shelves'] ?? 0) >= 1, 'OrganizationRepository::hubCounts() counts smart_shelves accurately');
+
+        // Verify MySQL 8 / TiDB ONLY_FULL_GROUP_BY compatibility on DISTINCT + ORDER BY queries
+        $orgRepoSrc = (string) file_get_contents(dirname(__DIR__) . '/src/Repositories/OrganizationRepository.php');
+        assertTrue(
+            str_contains($orgRepoSrc, 'SELECT DISTINCT ba.author_id, b.id, b.title, b.cover_storage_key, b.created_at')
+            && str_contains($orgRepoSrc, 'GROUP BY a.id, a.name, a.sort_name'),
+            'OrganizationRepository author queries include ORDER BY columns for MySQL 8/TiDB ONLY_FULL_GROUP_BY'
+        );
+        $authorsPage7 = $router->dispatch(new Request('GET', '/authors'), $auth, $view);
+        assertTrue(
+            $authorsPage7->status() === 200 && str_contains($authorsPage7->body(), 'Authors &amp; Translators'),
+            'GET /authors renders cleanly with cover previews'
+        );
+
         $ssDelRes = $router->dispatch(new Request('POST', "/smart-shelves/{$smartShelfId}/delete", [], ['_csrf' => $csrf7]), $auth, $view);
         assertTrue($ssDelRes->status() === 302 && $smartShelfRepo->findById($smartShelfId) === null, 'POST /smart-shelves/{id}/delete removes smart shelf cleanly');
     } else {

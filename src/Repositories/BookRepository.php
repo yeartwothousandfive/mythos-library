@@ -1146,7 +1146,7 @@ final class BookRepository
      */
     public function listLanguages(): array
     {
-        $stmt = $this->pdo->query("SELECT DISTINCT language FROM `books` WHERE language IS NOT NULL AND TRIM(language) != '' ORDER BY LOWER(language) ASC");
+        $stmt = $this->pdo->query("SELECT language FROM `books` WHERE language IS NOT NULL AND TRIM(language) != '' GROUP BY language ORDER BY LOWER(language) ASC");
         return $stmt !== false
             ? array_map(static fn (array $r): string => (string) $r['language'], $stmt->fetchAll(PDO::FETCH_ASSOC))
             : [];
