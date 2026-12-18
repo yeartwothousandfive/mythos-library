@@ -823,9 +823,20 @@ function renderAllAnnotations() {
 
 /* ---------- Selection Action Bar ---------- */
 
+function isTouchSelectionLayout() {
+    return (
+        window.matchMedia?.('(pointer: coarse)').matches ||
+        window.matchMedia?.('(hover: none)').matches ||
+        (window.innerWidth || 360) <= 768
+    );
+}
+
 function hideSelectionBar() {
     const bar = $('selection-bar');
-    if (bar) bar.hidden = true;
+    if (bar) {
+        bar.hidden = true;
+        bar.classList.remove('is-docked', 'is-docked-bottom', 'is-docked-top');
+    }
     activeSelection = null;
 }
 
@@ -839,12 +850,28 @@ function handleTextSelect(selection) {
     activeSelection = selection;
     bar.hidden = false;
 
-    // Position nicely above or below the selected text within viewport bounds
     const vw = window.innerWidth || 360;
     const vh = window.innerHeight || 640;
+    const rect = selection.rect || { left: vw / 2, top: vh / 2, right: vw / 2, bottom: vh / 2, width: 0, height: 0 };
+
+    // On phones/tablets, Android and iOS render an OS text-selection toolbar directly above/below
+    // the highlighted words that cannot be covered by web z-index. Dock our highlight bar cleanly
+    // at the opposite viewport edge (bottom by default, top when selection is in the lower third).
+    if (isTouchSelectionLayout()) {
+        bar.style.left = '';
+        bar.style.top = '';
+        const nearBottom = (rect.bottom || rect.top || 0) > vh * 0.65;
+        bar.classList.add('is-docked');
+        bar.classList.toggle('is-docked-top', nearBottom);
+        bar.classList.toggle('is-docked-bottom', !nearBottom);
+        return;
+    }
+
+    bar.classList.remove('is-docked', 'is-docked-bottom', 'is-docked-top');
+
+    // Desktop: position floating popover nicely above or below the selected text within viewport bounds
     const barW = bar.offsetWidth || 280;
     const barH = bar.offsetHeight || 46;
-    const rect = selection.rect || { left: vw / 2, top: vh / 2, right: vw / 2, bottom: vh / 2, width: 0, height: 0 };
 
     const centerX = rect.left + (rect.width || 0) / 2;
     const left = clamp(centerX - barW / 2, 12, Math.max(12, vw - barW - 12));
@@ -857,6 +884,11 @@ function handleTextSelect(selection) {
     bar.style.left = `${Math.round(left)}px`;
     bar.style.top = `${Math.round(top)}px`;
 }
+
+// Keep active iframe/page text selection intact while clicking toolbar buttons
+$('selection-bar')?.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+});
 
 document.querySelectorAll('#selection-bar [data-hl-color]').forEach((btn) => {
     btn.addEventListener('click', async () => {
