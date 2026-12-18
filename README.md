@@ -22,6 +22,19 @@ A self-hosted, open-source, **6-digit PIN-protected** personal digital library f
 
 ---
 
+## Why Mythos Library?
+
+Most self-hosted ebook servers are built for always-on NAS boxes or heavyweight homelab stacks with mounted host folders, multi-gigabyte RAM footprints, and complex multi-user administration. **Mythos Library** is built from the ground up as a lightweight, **cloud-first personal reading vault** you can access from any phone, tablet, or desktop:
+
+- **Runs Free in the Cloud — No NAS or Homelab Required**: Designed for stateless free-tier infrastructure (**Render** + **TiDB Cloud Starter** + private **Cloudflare R2** with zero egress fees). No home server, port forwarding, VPN, or local disk volumes to manage.
+- **Ultra-Lightweight, Zero-Dependency Architecture**: Pure PHP 8.3 + vanilla JS/CSS with **no runtime Composer packages, no frontend build step, and no heavy JVM/runtime overhead** — runs comfortably within a 128 MB PHP memory limit on 512 MB containers.
+- **Frictionless Anywhere Ingestion**: Add books in seconds without watched folders or SSH — forward EPUB/PDFs directly to your **private Telegram bot**, share from your phone's OS sheet via **PWA Web Share Target**, or upload up to 200 MB straight from browser to R2 via presigned `PUT`.
+- **True Mobile-First PWA with Opt-In Offline Reading**: Read EPUB, PDF, CBZ, MOBI, and TXT directly in the browser with no external reader app required, **Pin Offline** individual books to IndexedDB for flights or commutes, and resume seamlessly across devices.
+- **Personal Privacy Vault by Default**: No bloated multi-user admin or OIDC setup — just a hardened **Argon2id 6-digit PIN**, instant tab-switch/close **privacy curtain**, ephemeral DB sessions, strict CSP, anti-bot/anti-AI crawler blocking, and 100% private object storage.
+- **Verifiable One-Click Disaster Recovery**: Download SHA-256-verified `.json.gz` snapshots of your entire catalog, progress, highlights, and notes, restore atomically in a single transaction, and audit/prune orphaned R2 files straight from `/system`.
+
+---
+
 ## Features
 
 ### Built-In Readers & Mobile PWA
