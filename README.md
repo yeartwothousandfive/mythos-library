@@ -71,6 +71,23 @@ Most self-hosted ebook servers are built for always-on NAS boxes or heavyweight 
 
 ## Architecture & Tech Stack
 
+```mermaid
+flowchart LR
+    Browser["Browser / Mobile PWA"]
+    Telegram["Telegram Bot (Optional)"]
+    App["Mythos Library (PHP 8.3 + Apache)"]
+    DB[("TiDB Cloud / MySQL 8")]
+    R2[("Private Cloudflare R2")]
+    Meta["Open Library & Google Books"]
+
+    Browser -- "HTTPS + 6-Digit PIN Session" --> App
+    Browser -- "Direct Presigned PUT & GET" --> R2
+    Telegram -- "Webhook POST + Secret Token" --> App
+    App -- "TLS SQL Queries" --> DB
+    App -- "AWS SigV4 (Verify, Covers, Bot Upload)" --> R2
+    App -. "Optional Metadata Lookup" .-> Meta
+```
+
 | Layer | Technology | Notes |
 |---|---|---|
 | **Backend** | PHP 8.3 + Apache (Docker) | Zero runtime Composer dependencies; `pdo_mysql`, `zip`, `json`, `curl`, `opcache` |
@@ -78,6 +95,20 @@ Most self-hosted ebook servers are built for always-on NAS boxes or heavyweight 
 | **Object Storage** | Cloudflare R2 (Private Bucket) | Pure PHP AWS SigV4; zero egress fees; local fallback in `APP_ENV=local` |
 | **Frontend & Readers** | Vanilla JS, CSS, `foliate-js`, Mozilla `PDF.js` | Self-hosted vendored reader engines; no build step required |
 | **Hosting** | Render Blueprint (`render.yaml`) or any Docker host | Stateless container with built-in `/health` check |
+
+---
+
+## How Security Works (Plain-English Summary)
+
+Mythos Library is designed so the source code can be public while your library stays completely private:
+
+1. **PIN Never Stored in Plain Text**: Your 6-digit PIN is hashed with **Argon2id** (`PIN_HASH_B64`) and kept only in environment variables. Failed attempts trigger progressive database-backed lockouts (5 min → 30 min → 2 hr).
+2. **100% Private Storage Bucket**: Your Cloudflare R2 bucket has zero public access. Book files and covers are never exposed at permanent URLs — Mythos signs short-lived access links only after verifying your active session.
+3. **Automatic Privacy Lock**: Switching tabs or closing the page triggers a privacy curtain and locks your session (backed by a 15-minute idle timeout on the server). All responses include anti-indexing and anti-AI headers.
+4. **Strict Upload & Browser Defenses**: Every uploaded file is checked by magic bytes (not just filename extension), SVG/script covers are blocked, every state change requires a CSRF token, and a strict Content-Security-Policy blocks inline scripts and styles.
+5. **Locked-Down Telegram Webhook**: When enabled, `POST /webhook/telegram` verifies Telegram's `X-Telegram-Bot-Api-Secret-Token` header in constant time and silently ignores any message that isn't a private chat from your allowlisted numeric user ID.
+
+For the full technical breakdown, see [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md).
 
 ---
 
@@ -167,6 +198,39 @@ Forward ebook files (`EPUB`, `PDF`, `CBZ`, `CBR`, `MOBI`, `TXT` — up to Telegr
 - **Optional captions**: Add `#tags` (e.g. `#scifi #space_opera`) and/or `status:reading`, `status:paused`, `status:finished`.
 - **Bot commands**: `/status` (library count & storage usage), `/search <query>` (check if you already own a book), and `/help`.
 - **CLI management**: `php bin/telegram-webhook.php status|register|remove`.
+
+---
+
+## Troubleshooting
+
+- **First page load or first Telegram forward is slow on Render Free**: Render's free tier sleeps containers after ~15 minutes of inactivity (~30–50s cold start). Refresh once to wake it up. Telegram automatically retries webhook deliveries, and Mythos deduplicates by SHA-256 so retries never create duplicate books.
+- **Browser upload fails with CORS or `403` error**: Verify your Cloudflare R2 bucket's CORS rule allows your exact `APP_URL` origin with `PUT`, `GET`, and `HEAD` (see [docs/R2_SETUP.md](docs/R2_SETUP.md)), and confirm `R2_ENDPOINT` is `https://<account-id>.r2.cloudflarestorage.com` (without appending the bucket name).
+- **Database TLS / connection error on TiDB Cloud**: Ensure `DB_PORT=4000` and `DB_SSL_CA=/etc/ssl/certs/ca-certificates.crt` (or `auto`), and run `php bin/preflight.php` to verify connectivity and migrations.
+- **Telegram bot does not reply when forwarding a file**: Open `/system` → **Check Bot Status** and click **Register Webhook**. Make sure `APP_URL` uses `https://`, `TELEGRAM_ALLOWED_USER_ID` is your numeric ID (not `@username`), and you're messaging the bot in a private chat (group chats are ignored).
+- **Telegram rejects a file over 20 MB**: Standard Telegram bots have a hard 20 MB download limit. Use the web upload link in the bot's reply (`/manage`) to upload files up to 200 MB directly to R2.
+- **Locked out or forgot your 6-digit PIN**: Wait for the progressive lockout window to clear, or generate a new hash locally via `php bin/hash-pin.php` and update `PIN_HASH_B64` (see [docs/PIN_RESET.md](docs/PIN_RESET.md)).
+
+---
+
+## FAQ
+
+**Is my library really private if this repository is public?**
+Yes. The repository contains only the application source code. Your PIN hash, `APP_KEY`, database records, and ebook files live strictly in your own host environment variables, TiDB database, and private Cloudflare R2 bucket.
+
+**Can I run Mythos Library for $0/month?**
+Yes. Render Free Web Service, TiDB Cloud Starter (5 GiB), and Cloudflare R2 (10 GB storage, zero egress fees) all offer free tiers — enough for thousands of EPUBs without running a home server or NAS.
+
+**Which ebook and comic formats are supported?**
+`EPUB`, `PDF`, `CBZ`, `CBR`, `MOBI/AZW3`, and `TXT`. All except `CBR` (RAR-compressed archives, which provide download and conversion guidance) can be read directly inside the built-in web readers.
+
+**What is the maximum file size per book?**
+Up to **200 MB** by default (configurable via `MAX_UPLOAD_MB`) when uploading through the web app (direct browser-to-R2 presigned `PUT`), and up to **20 MB** when forwarding through the Telegram bot (Telegram Bot API limit).
+
+**Can I read books offline?**
+Yes. Open any book's detail page and tap **Pin Offline** to save it locally in that browser's IndexedDB cache. Reading progress queues offline and syncs automatically once you're back online, and you can wipe all offline data with one tap from `/system`.
+
+**Can I export my books and notes if I ever switch tools?**
+Yes — there is zero lock-in. Your original unmodified book files sit cleanly in your own R2 bucket, every book's highlights and notes export as clean Markdown (`.md`), and `/system` exports a SHA-256-verified `.json.gz` snapshot of your entire library database.
 
 ---
 
