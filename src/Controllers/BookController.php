@@ -456,7 +456,7 @@ final class BookController
         if ($request->header('if-none-match') === $etag) {
             return Response::notModified([
                 'ETag' => $etag,
-                'Cache-Control' => 'private, max-age=3600',
+                'Cache-Control' => 'private, no-cache, must-revalidate',
             ]);
         }
 
@@ -481,7 +481,7 @@ final class BookController
 
         return Response::binary($bytes, $mime, [
             'ETag' => $etag,
-            'Cache-Control' => 'private, max-age=3600',
+            'Cache-Control' => 'private, no-cache, must-revalidate',
         ]);
     }
 
@@ -507,7 +507,7 @@ final class BookController
         $filename = FileValidator::sanitizeFilename((string) $file['original_filename']);
 
         if (!$this->storage->isLocal()) {
-            $signedUrl = $this->storage->presignGet($storageKey, 300, $filename);
+            $signedUrl = $this->storage->presignGet($storageKey, 120, $filename);
             return Response::redirect($signedUrl, 302);
         }
 

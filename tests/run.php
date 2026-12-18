@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/autoload.php';
 
 use Mythos\Config\Config;
 use Mythos\Controllers\AnnotationController;
+use Mythos\Controllers\AuthController;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
 use Mythos\Controllers\OrganizationController;
@@ -15,6 +16,7 @@ use Mythos\Controllers\StatsController;
 use Mythos\Controllers\SystemController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
+use Mythos\Core\BotGuard;
 use Mythos\Core\Csrf;
 use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
@@ -1138,12 +1140,39 @@ try {
         // =========================================================================
         echo "\n11. Phase 6 Production Hardening, Backup/Restore Verification & Storage Audit\n";
 
-        // 11a. Security headers (HSTS, X-Robots-Tag, COOP, CORP)
+        // 11a. Security headers (HSTS, X-Robots-Tag, COOP, CORP) & Anti-Bot Guard
         Response::setProductionHttps(false);
         $localResp = Response::html('<p>ok</p>');
         assertTrue($localResp->header('Strict-Transport-Security') === null, 'Omits HSTS on non-production HTTP responses');
-        assertTrue($localResp->header('X-Robots-Tag') === 'noindex, nofollow, noarchive', 'Sets X-Robots-Tag noindex/nofollow/noarchive on all responses');
+        assertTrue(
+            str_contains((string) $localResp->header('X-Robots-Tag'), 'noindex, nofollow, noarchive')
+            && str_contains((string) $localResp->header('X-Robots-Tag'), 'noai, noimageai'),
+            'Sets hardened anti-indexing & anti-AI X-Robots-Tag on all responses'
+        );
         assertTrue($localResp->header('Cross-Origin-Opener-Policy') === 'same-origin' && $localResp->header('Cross-Origin-Resource-Policy') === 'same-origin', 'Sets COOP and CORP same-origin headers');
+
+        // Anti-bot / anti-scraper guard checks
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/', [], [], ['user-agent' => 'Mozilla/5.0 (compatible; GPTBot/1.0)'])) === true, 'BotGuard blocks GPTBot AI crawler');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/library', [], [], ['user-agent' => 'ClaudeBot/1.0'])) === true, 'BotGuard blocks ClaudeBot AI crawler');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/', [], [], ['user-agent' => 'Scrapy/2.11 (+https://scrapy.org)'])) === true, 'BotGuard blocks Scrapy scraper');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/', [], [], ['user-agent' => 'Mozilla/5.0 HeadlessChrome/120.0'])) === true, 'BotGuard blocks HeadlessChrome');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/', [], [], [])) === true, 'BotGuard blocks empty User-Agent');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/.env', [], [], ['user-agent' => 'Mozilla/5.0 Firefox/162.0'])) === true, 'BotGuard blocks /.env scanner probe');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/wp-login.php', [], [], ['user-agent' => 'Mozilla/5.0 Firefox/162.0'])) === true, 'BotGuard blocks /wp-login.php scanner probe');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/.git/config', [], [], ['user-agent' => 'Mozilla/5.0 Firefox/162.0'])) === true, 'BotGuard blocks /.git/config probe');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/library', [], [], ['user-agent' => 'Mozilla/5.0 (Android 16; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0'])) === false, 'BotGuard allows Firefox Android browser');
+        assertTrue(BotGuard::shouldBlock(new Request('GET', '/health', [], [], ['user-agent' => 'Go-http-client/2.0'])) === false, 'BotGuard always allows Render /health check');
+        assertTrue(BotGuard::shouldBlock(new Request('HEAD', '/', [], [], ['user-agent' => 'Go-http-client/1.1'])) === false, 'BotGuard allows Render internal readiness probe on /');
+
+        // Honeypot trap on PIN login rejects automated form fillers with 403
+        $authControllerTest = new AuthController($config, $auth, $view);
+        $hpRes = $authControllerTest->login(new Request('POST', '/login', [], [
+            '_csrf' => $csrf,
+            'pin' => '482913',
+            'website_url' => 'https://spam.example',
+        ]));
+        assertTrue($hpRes->status() === 403, 'PIN login honeypot rejects auto-filled bot submissions with 403');
+        $limiter->reset();
 
         Response::setProductionHttps(true);
         $prodResp = Response::html('<p>ok</p>');

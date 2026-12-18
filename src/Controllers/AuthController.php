@@ -59,6 +59,12 @@ final class AuthController
             return $this->redirectToLock($next);
         }
 
+        // Honeypot trap: real humans never populate this hidden field
+        if (trim((string) ($request->post('website_url') ?? '')) !== '') {
+            $this->auth->attemptLogin('', $request->clientIp());
+            return new Response(403, '', ['Cache-Control' => 'no-store']);
+        }
+
         $pin = (string) ($request->post('pin') ?? '');
         $result = $this->auth->attemptLogin($pin, $request->clientIp());
 

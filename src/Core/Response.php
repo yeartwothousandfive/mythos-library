@@ -183,7 +183,7 @@ final class Response
             'X-Content-Type-Options' => 'nosniff',
             'Referrer-Policy' => 'no-referrer',
             'Permissions-Policy' => 'camera=(), microphone=(), geolocation=()',
-            'X-Robots-Tag' => 'noindex, nofollow, noarchive',
+            'X-Robots-Tag' => 'noindex, nofollow, noarchive, nosnippet, noimageindex, notranslate, noai, noimageai',
             'Cross-Origin-Opener-Policy' => 'same-origin',
             'Cross-Origin-Resource-Policy' => 'same-origin',
             'Content-Security-Policy' =>

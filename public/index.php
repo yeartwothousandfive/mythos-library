@@ -15,6 +15,7 @@ use Mythos\Controllers\StatsController;
 use Mythos\Controllers\SystemController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
+use Mythos\Core\BotGuard;
 use Mythos\Core\Database;
 use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
@@ -39,8 +40,14 @@ Response::setProductionHttps($config->isProduction() && $request->isHttps());
 
 try {
     // Minimal health check works even before database/session bootstrap (and over internal HTTP on Render)
-    if ($request->method() === 'GET' && $request->path() === '/health') {
+    if (($request->method() === 'GET' || $request->method() === 'HEAD') && $request->path() === '/health') {
         Response::json(['status' => 'ok'], 200)->send();
+        exit;
+    }
+
+    // Block known AI crawlers, scrapers, vulnerability scanners & exploit probes before touching the database
+    if (BotGuard::shouldBlock($request)) {
+        BotGuard::blockedResponse()->send();
         exit;
     }
 

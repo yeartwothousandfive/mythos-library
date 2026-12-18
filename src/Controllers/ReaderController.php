@@ -229,7 +229,7 @@ final class ReaderController
         } else {
             try {
                 // Not a "download": no attachment disposition, so the browser can read it with fetch().
-                $url = $this->storage->presignGet((string) $file['storage_key'], 900, null);
+                $url = $this->storage->presignGet((string) $file['storage_key'], 180, null);
             } catch (Throwable $e) {
                 error_log('[Mythos Reader] presign failed: ' . $e->getMessage());
                 return Response::json(['error' => 'Could not prepare this file for reading.'], 502);

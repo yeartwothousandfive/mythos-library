@@ -33,6 +33,10 @@
     <form method="post" action="/login" id="pin-form" class="pin-form" autocomplete="off" novalidate>
         <input type="hidden" name="_csrf" value="<?= $e($csrfToken) ?>">
         <input type="hidden" name="next" value="<?= $e($nextPath) ?>">
+        <div class="sr-only" aria-hidden="true">
+            <label for="hp-website">Website</label>
+            <input type="text" id="hp-website" name="website_url" value="" tabindex="-1" autocomplete="new-password">
+        </div>
 
         <label for="pin-input" class="sr-only">6-digit PIN</label>
         <input
