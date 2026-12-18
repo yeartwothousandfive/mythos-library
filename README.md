@@ -78,14 +78,14 @@ flowchart LR
     App["Mythos Library (PHP 8.3 + Apache)"]
     DB[("TiDB Cloud / MySQL 8")]
     R2[("Private Cloudflare R2")]
-    Meta["Open Library & Google Books"]
+    Meta["Open Library / Google Books"]
 
-    Browser -- "HTTPS + 6-Digit PIN Session" --> App
-    Browser -- "Direct Presigned PUT & GET" --> R2
-    Telegram -- "Webhook POST + Secret Token" --> App
-    App -- "TLS SQL Queries" --> DB
-    App -- "AWS SigV4 (Verify, Covers, Bot Upload)" --> R2
-    App -. "Optional Metadata Lookup" .-> Meta
+    Browser -->|HTTPS + 6-Digit PIN Session| App
+    Browser -->|Direct Presigned PUT / GET| R2
+    Telegram -->|Webhook POST + Secret Token| App
+    App -->|TLS SQL Queries| DB
+    App -->|AWS SigV4| R2
+    App -.->|Optional Metadata Lookup| Meta
 ```
 
 | Layer | Technology | Notes |
@@ -98,7 +98,7 @@ flowchart LR
 
 ---
 
-## How Security Works (Plain-English Summary)
+## How Security Works
 
 Mythos Library is designed so the source code can be public while your library stays completely private:
 
