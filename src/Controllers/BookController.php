@@ -10,9 +10,11 @@ use Mythos\Core\Flash;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
+use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\StatsRepository;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\StorageInterface;
 use Throwable;
@@ -25,6 +27,8 @@ final class BookController
     private View $view;
     private ?ReadingRepository $reading;
     private ?OrganizationRepository $org;
+    private ?AnnotationRepository $annotations;
+    private ?StatsRepository $stats;
 
     public function __construct(
         Config $config,
@@ -32,10 +36,14 @@ final class BookController
         StorageInterface $storage,
         View $view,
         ?ReadingRepository $reading = null,
-        ?OrganizationRepository $org = null
+        ?OrganizationRepository $org = null,
+        ?AnnotationRepository $annotations = null,
+        ?StatsRepository $stats = null
     ) {
         $this->reading = $reading;
         $this->org = $org;
+        $this->annotations = $annotations;
+        $this->stats = $stats;
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
@@ -105,6 +113,26 @@ final class BookController
             }
         }
 
+        $bookAnnotations = ['bookmarks' => [], 'highlights' => [], 'notes' => []];
+        if ($this->annotations !== null) {
+            try {
+                $bookAnnotations = $this->annotations->annotationsForBook($id);
+            } catch (Throwable $e) {
+                error_log('[Mythos Book Detail] annotations lookup failed: ' . $e->getMessage());
+            }
+        }
+
+        $readingSummary = ['total_seconds' => 0, 'session_count' => 0, 'last_session_at' => null];
+        $recentHistory = [];
+        if ($this->stats !== null) {
+            try {
+                $readingSummary = $this->stats->bookReadingSummary($id);
+                $recentHistory = $this->stats->listHistoryForBook($id, 5);
+            } catch (Throwable $e) {
+                error_log('[Mythos Book Detail] reading history lookup failed: ' . $e->getMessage());
+            }
+        }
+
         $html = $this->view->render('books/show', [
             'pageTitle' => $book['title'] . ' — Mythos Library',
             'activeNav' => 'library',
@@ -112,10 +140,13 @@ final class BookController
             'appBarTitle' => 'Book Details',
             'readingProgress' => $readingProgress,
             'allCollections' => $allCollections,
+            'annotations' => $bookAnnotations,
+            'readingSummary' => $readingSummary,
+            'recentHistory' => $recentHistory,
             'csrfToken' => Csrf::token(),
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),
-            'extraScripts' => ['/assets/js/uploader.js', '/assets/js/book-detail.js', '/assets/js/organization.js'],
+            'extraScripts' => ['/assets/js/uploader.js', '/assets/js/book-detail.js', '/assets/js/organization.js', '/assets/js/annotations.js'],
             'book' => $book,
             'maxUploadMb' => $this->config->maxUploadMb(),
             'maxUploadBytes' => $this->config->maxUploadBytes(),

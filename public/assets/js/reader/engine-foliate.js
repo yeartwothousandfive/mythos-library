@@ -1,11 +1,21 @@
-/* Mythos Library — foliate-js reader engine (EPUB, MOBI/AZW3, CBZ comics) */
+/* Mythos Library — foliate-js reader engine (EPUB, MOBI/AZW3, CBZ comics)
+   Phase 5: visual CFI highlights via Overlayer, text-selection toolbar hooks, & position jumping */
 
 import { makeBook } from '../../vendor/foliate-js/view.js';
+import { Overlayer } from '../../vendor/foliate-js/overlayer.js';
 
 const FONT_STACKS = {
     serif: 'Georgia, "Palatino Linotype", "Book Antiqua", serif',
     sans: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+};
+
+const HIGHLIGHT_FILL = {
+    amber: '#e0a938',
+    sage: '#5ea878',
+    sky: '#5698dc',
+    rose: '#d96c85',
+    violet: '#9c7ae0',
 };
 
 function ensureExtension(filename, format) {
@@ -43,6 +53,7 @@ function buildReflowCss(prefs, themeName, colors) {
         @namespace epub "http://www.idpf.org/2007/ops";
         :root {
             color-scheme: ${themeName === 'dark' ? 'dark' : 'light'};
+            --overlayer-highlight-opacity: ${themeName === 'dark' ? '0.34' : '0.36'};
         }
         html, body {
             background: ${colors.bg} !important;
@@ -106,9 +117,15 @@ export async function mount(ctx) {
     ctx.stage.replaceChildren(view);
 
     let currentSectionIndex = 0;
+    let currentFraction = 0;
     let currentThemeName = 'dark';
     let currentColors = ctx.colors();
     let currentPrefs = { ...ctx.prefs };
+
+    /** @type {Array<any>} */
+    let activeHighlights = [];
+    /** @type {Map<string, any>} */
+    const highlightByCfi = new Map();
 
     const isFixed = () => Boolean(view.isFixedLayout || isComic);
 
@@ -129,7 +146,60 @@ export async function mount(ctx) {
         }
     }
 
-    function attachDocumentInteractions(doc) {
+    function mapRectToViewport(doc, rect) {
+        const frame = doc.defaultView?.frameElement;
+        if (!frame) {
+            return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+        }
+        const fRect = frame.getBoundingClientRect();
+        const scaleX = frame.offsetWidth ? fRect.width / frame.offsetWidth : 1;
+        const scaleY = frame.offsetHeight ? fRect.height / frame.offsetHeight : 1;
+        const left = fRect.left + rect.left * scaleX;
+        const top = fRect.top + rect.top * scaleY;
+        const width = rect.width * scaleX;
+        const height = rect.height * scaleY;
+        return { left, top, right: left + width, bottom: top + height, width, height };
+    }
+
+    let selTimer = 0;
+    function inspectSelection(doc, sectionIdx) {
+        if (isFixed()) return;
+        const sel = doc.getSelection?.();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            ctx.onTextSelect?.(null);
+            return;
+        }
+        const text = sel.toString().replace(/\s+/g, ' ').trim();
+        if (!text) {
+            ctx.onTextSelect?.(null);
+            return;
+        }
+        const range = sel.getRangeAt(0);
+        let cfi = null;
+        try {
+            cfi = view.getCFI(sectionIdx, range);
+        } catch (err) {
+            console.warn('Could not compute CFI for selection:', err);
+        }
+        const rawRect = range.getBoundingClientRect();
+        const rect = mapRectToViewport(doc, rawRect);
+        ctx.onTextSelect?.({
+            text,
+            rect,
+            position: {
+                cfi,
+                sectionIndex: sectionIdx,
+                fraction: currentFraction,
+            },
+            clearSelection: () => {
+                try {
+                    sel.removeAllRanges();
+                } catch {}
+            },
+        });
+    }
+
+    function attachDocumentInteractions(doc, sectionIdx) {
         if (!doc || doc.__mythosBound) return;
         doc.__mythosBound = true;
 
@@ -139,6 +209,7 @@ export async function mount(ctx) {
         let moved = false;
 
         doc.addEventListener('pointerdown', (event) => {
+            ctx.markActivity?.();
             downX = event.clientX;
             downY = event.clientY;
             downTime = Date.now();
@@ -150,6 +221,16 @@ export async function mount(ctx) {
                 moved = true;
             }
         }, { passive: true });
+
+        if (!isFixed()) {
+            const scheduleInspect = () => {
+                window.clearTimeout(selTimer);
+                selTimer = window.setTimeout(() => inspectSelection(doc, sectionIdx), 120);
+            };
+            doc.addEventListener('selectionchange', scheduleInspect);
+            doc.addEventListener('pointerup', scheduleInspect, { passive: true });
+            doc.addEventListener('touchend', scheduleInspect, { passive: true });
+        }
 
         doc.addEventListener('click', (event) => {
             if (event.defaultPrevented || moved || Date.now() - downTime > 500) return;
@@ -171,6 +252,7 @@ export async function mount(ctx) {
 
         // Keyboard shortcuts work even when focus is inside the iframe
         doc.addEventListener('keydown', (event) => {
+            ctx.markActivity?.();
             if (event.defaultPrevented) return;
             if (event.key === 'ArrowRight' || event.key === 'PageDown') {
                 event.preventDefault();
@@ -191,6 +273,7 @@ export async function mount(ctx) {
             let multiTouch = false;
 
             doc.addEventListener('touchstart', (event) => {
+                ctx.markActivity?.();
                 multiTouch = event.touches.length > 1;
                 if (multiTouch) return;
                 touchStartX = event.touches[0].screenX;
@@ -234,9 +317,60 @@ export async function mount(ctx) {
     };
     ctx.stage.addEventListener('click', onStageClick);
 
+    /* ---------- Highlight rendering via foliate-js Overlayer ---------- */
+
+    function syncHighlightMap(list) {
+        const oldCfis = new Set(highlightByCfi.keys());
+        highlightByCfi.clear();
+        activeHighlights = Array.isArray(list) ? list : [];
+
+        for (const hl of activeHighlights) {
+            const cfi = hl?.position?.cfi;
+            if (typeof cfi === 'string' && cfi.length > 0) {
+                highlightByCfi.set(cfi, hl);
+            }
+        }
+
+        // Remove deleted annotations
+        for (const oldCfi of oldCfis) {
+            if (!highlightByCfi.has(oldCfi)) {
+                view.deleteAnnotation({ value: oldCfi }).catch(() => {});
+            }
+        }
+        // Add / refresh active annotations
+        for (const [cfi, hl] of highlightByCfi.entries()) {
+            view.addAnnotation({ value: cfi, color: hl.color, id: hl.id }).catch(() => {});
+        }
+    }
+
+    const onCreateOverlay = ({ detail }) => {
+        if (isFixed() || !detail) return;
+        for (const [cfi, hl] of highlightByCfi.entries()) {
+            const sec = hl?.position?.sectionIndex;
+            if (sec === undefined || sec === null || sec === detail.index) {
+                view.addAnnotation({ value: cfi, color: hl.color, id: hl.id }).catch(() => {});
+            }
+        }
+    };
+
+    const onDrawAnnotation = ({ detail }) => {
+        if (!detail?.draw || !detail?.annotation) return;
+        const colorKey = detail.annotation.color || 'amber';
+        const fill = HIGHLIGHT_FILL[colorKey] || HIGHLIGHT_FILL.amber;
+        detail.draw(Overlayer.highlight, { color: fill });
+    };
+
+    const onShowAnnotation = ({ detail }) => {
+        if (!detail?.value) return;
+        const hl = highlightByCfi.get(detail.value);
+        if (hl) {
+            ctx.onHighlightClick?.(hl.id);
+        }
+    };
+
     const onLoad = ({ detail }) => {
         if (detail?.doc) {
-            attachDocumentInteractions(detail.doc);
+            attachDocumentInteractions(detail.doc, detail.index ?? currentSectionIndex);
             if (!isFixed()) {
                 view.renderer?.setStyles?.(buildReflowCss(currentPrefs, currentThemeName, currentColors));
             }
@@ -245,6 +379,7 @@ export async function mount(ctx) {
 
     const onRelocate = ({ detail }) => {
         if (!detail) return;
+        ctx.onTextSelect?.(null);
         const totalSections = book.sections?.length || 1;
         const sectionIdx = detail.section?.current ?? currentSectionIndex;
         currentSectionIndex = sectionIdx;
@@ -257,6 +392,7 @@ export async function mount(ctx) {
         if (isFixed() && totalSections > 1) {
             fraction = sectionIdx / (totalSections - 1);
         }
+        currentFraction = fraction;
 
         const pageLabel = detail.pageItem?.label
             ? `Page ${detail.pageItem.label}`
@@ -290,6 +426,9 @@ export async function mount(ctx) {
 
     view.addEventListener('load', onLoad);
     view.addEventListener('relocate', onRelocate);
+    view.addEventListener('create-overlay', onCreateOverlay);
+    view.addEventListener('draw-annotation', onDrawAnnotation);
+    view.addEventListener('show-annotation', onShowAnnotation);
 
     // Swallow broken internal resource promises so one missing font/image never crashes the whole book
     book.transformTarget?.addEventListener('data', ({ detail }) => {
@@ -324,17 +463,29 @@ export async function mount(ctx) {
         })));
     }
 
-    // Restore saved location or open at the start
-    let lastLocation = null;
-    if (ctx.saved) {
-        if (fixedLayout && typeof ctx.saved.index === 'number') {
-            lastLocation = Math.max(0, Math.min((book.sections?.length || 1) - 1, ctx.saved.index));
-        } else if (typeof ctx.saved.cfi === 'string' && ctx.saved.cfi.length > 0) {
-            lastLocation = ctx.saved.cfi;
-        } else if (typeof ctx.saved.fraction === 'number' && ctx.saved.fraction > 0) {
-            lastLocation = { fraction: ctx.saved.fraction };
+    function positionToTarget(pos) {
+        if (!pos || typeof pos !== 'object') return null;
+        if (fixedLayout && typeof pos.index === 'number') {
+            return Math.max(0, Math.min((book.sections?.length || 1) - 1, pos.index));
         }
+        if (typeof pos.cfi === 'string' && pos.cfi.length > 0) {
+            return pos.cfi;
+        }
+        if (typeof pos.sectionIndex === 'number' && fixedLayout) {
+            return Math.max(0, Math.min((book.sections?.length || 1) - 1, pos.sectionIndex));
+        }
+        if (typeof pos.fraction === 'number' && Number.isFinite(pos.fraction)) {
+            return { fraction: Math.max(0, Math.min(1, pos.fraction)) };
+        }
+        if (typeof pos.sectionIndex === 'number') {
+            return Math.max(0, Math.min((book.sections?.length || 1) - 1, pos.sectionIndex));
+        }
+        return null;
     }
+
+    // Restore deep-linked annotation target or saved reading location
+    const startPosition = ctx.initialTarget?.position || ctx.saved;
+    const lastLocation = positionToTarget(startPosition);
 
     ctx.setLoading('4/4 Rendering first chapter\u2026');
     try {
@@ -359,6 +510,7 @@ export async function mount(ctx) {
     }
 
     return {
+        supportsSelection: !fixedLayout,
         prev: () => view.prev(),
         next: () => view.next(),
         left: () => view.goLeft(),
@@ -377,6 +529,20 @@ export async function mount(ctx) {
             if (typeof item.index === 'number') return view.goTo(item.index);
             if (item.href) return view.goTo(item.href);
         },
+        goToPosition: async (pos) => {
+            const target = positionToTarget(pos);
+            if (target === null) return;
+            if (typeof target === 'object' && typeof target.fraction === 'number') {
+                await view.goToFraction(target.fraction);
+            } else {
+                await view.goTo(target);
+            }
+        },
+        setHighlights: (list) => {
+            if (!isFixed()) {
+                syncHighlightMap(list);
+            }
+        },
         applyTheme: (name, colors) => {
             currentThemeName = name;
             currentColors = colors;
@@ -392,10 +558,14 @@ export async function mount(ctx) {
             applyRendererAttributes();
         },
         destroy: () => {
+            window.clearTimeout(selTimer);
             window.removeEventListener('resize', onResize);
             ctx.stage.removeEventListener('click', onStageClick);
             view.removeEventListener('load', onLoad);
             view.removeEventListener('relocate', onRelocate);
+            view.removeEventListener('create-overlay', onCreateOverlay);
+            view.removeEventListener('draw-annotation', onDrawAnnotation);
+            view.removeEventListener('show-annotation', onShowAnnotation);
             view.close();
             book.destroy?.();
         },

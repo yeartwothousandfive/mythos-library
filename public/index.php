@@ -5,11 +5,13 @@ declare(strict_types=1);
 require_once dirname(__DIR__) . '/src/autoload.php';
 
 use Mythos\Config\Config;
+use Mythos\Controllers\AnnotationController;
 use Mythos\Controllers\AuthController;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
 use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
+use Mythos\Controllers\StatsController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Database;
@@ -18,9 +20,11 @@ use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
+use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\StatsRepository;
 use Mythos\Storage\StorageFactory;
 
 $rootDir = dirname(__DIR__);
@@ -47,13 +51,17 @@ try {
     $bookRepository = new BookRepository($pdo);
     $readingRepository = new ReadingRepository($pdo);
     $orgRepository = new OrganizationRepository($pdo);
+    $annotationRepository = new AnnotationRepository($pdo);
+    $statsRepository = new StatsRepository($pdo);
 
     $authController = new AuthController($config, $auth, $view);
     $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository);
-    $bookController = new BookController($config, $bookRepository, $storage, $view, $readingRepository, $orgRepository);
+    $bookController = new BookController($config, $bookRepository, $storage, $view, $readingRepository, $orgRepository, $annotationRepository, $statsRepository);
     $uploadController = new UploadController($config, $bookRepository, $storage);
-    $readerController = new ReaderController($config, $bookRepository, $readingRepository, $storage, $view);
+    $readerController = new ReaderController($config, $bookRepository, $readingRepository, $storage, $view, $annotationRepository);
     $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository);
+    $annotationController = new AnnotationController($config, $bookRepository, $annotationRepository, $view);
+    $statsController = new StatsController($config, $bookRepository, $statsRepository, $view);
 
     $router = new Router();
 
@@ -128,6 +136,26 @@ try {
     $router->post('/tags/{id}/delete', [$orgController, 'deleteTag'], requireAuth: true);
 
     $router->get('/api/search', [$orgController, 'quickSearch'], requireAuth: true);
+
+    // Bookmarks, Highlights, Notes, Reading History & Statistics (Phase 5)
+    $router->get('/annotations', [$annotationController, 'index'], requireAuth: true);
+    $router->get('/books/{id}/annotations/export', [$annotationController, 'exportMarkdown'], requireAuth: true);
+    $router->get('/api/books/{id}/annotations', [$annotationController, 'listForBook'], requireAuth: true);
+    $router->post('/api/books/{id}/bookmarks', [$annotationController, 'createBookmark'], requireAuth: true);
+    $router->post('/api/books/{id}/bookmarks/{itemId}/update', [$annotationController, 'updateBookmark'], requireAuth: true);
+    $router->post('/api/books/{id}/bookmarks/{itemId}/delete', [$annotationController, 'deleteBookmark'], requireAuth: true);
+    $router->post('/api/books/{id}/highlights', [$annotationController, 'createHighlight'], requireAuth: true);
+    $router->post('/api/books/{id}/highlights/{itemId}/update', [$annotationController, 'updateHighlight'], requireAuth: true);
+    $router->post('/api/books/{id}/highlights/{itemId}/delete', [$annotationController, 'deleteHighlight'], requireAuth: true);
+    $router->post('/api/books/{id}/notes', [$annotationController, 'createNote'], requireAuth: true);
+    $router->post('/api/books/{id}/notes/{itemId}/update', [$annotationController, 'updateNote'], requireAuth: true);
+    $router->post('/api/books/{id}/notes/{itemId}/delete', [$annotationController, 'deleteNote'], requireAuth: true);
+
+    $router->get('/stats', [$statsController, 'stats'], requireAuth: true);
+    $router->get('/history', [$statsController, 'history'], requireAuth: true);
+    $router->post('/history/{id}/delete', [$statsController, 'deleteHistory'], requireAuth: true);
+    $router->post('/api/books/{id}/sessions', [$statsController, 'startSession'], requireAuth: true);
+    $router->post('/api/books/{id}/sessions/{sessionId}', [$statsController, 'updateSession'], requireAuth: true);
 
     $response = $router->dispatch($request, $auth, $view);
     $response->send();

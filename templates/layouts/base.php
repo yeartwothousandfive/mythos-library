@@ -72,8 +72,9 @@ $backHref = $backHref ?? null;
                 <a href="/library" class="nav-link<?= $activeNav === 'library' ? ' is-active' : '' ?>">Bookshelf</a>
                 <a href="/reading" class="nav-link">Continue Reading</a>
                 <a href="/collections" class="nav-link<?= $activeNav === 'collections' ? ' is-active' : '' ?>">Collections</a>
+                <a href="/annotations" class="nav-link<?= $activeNav === 'annotations' ? ' is-active' : '' ?>">Notebook</a>
                 <a href="/manage" class="nav-link<?= $activeNav === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
-                <span class="nav-link is-disabled" title="Available in Phase 5">Statistics</span>
+                <a href="/stats" class="nav-link<?= $activeNav === 'stats' ? ' is-active' : '' ?>">Statistics</a>
             </nav>
 
             <div class="topbar-actions">
@@ -175,18 +176,29 @@ $backHref = $backHref ?? null;
                     </a>
                 </li>
                 <li>
+                    <a href="/annotations" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('notebook') ?></span>
+                        <span class="sheet-item-text">Notebook &amp; Highlights</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/history" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('clock') ?></span>
+                        <span class="sheet-item-text">Reading History</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="/stats" class="sheet-item">
+                        <span class="sheet-item-icon"><?= Icons::svg('chart') ?></span>
+                        <span class="sheet-item-text">Statistics</span>
+                    </a>
+                </li>
+                <li>
                     <button type="button" class="sheet-item" data-theme-toggle>
                         <span class="sheet-item-icon sheet-icon-dark"><?= Icons::svg('moon') ?></span>
                         <span class="sheet-item-icon sheet-icon-light"><?= Icons::svg('sun') ?></span>
                         <span class="sheet-item-text" data-theme-label>Light Theme</span>
                     </button>
-                </li>
-                <li>
-                    <span class="sheet-item is-disabled">
-                        <span class="sheet-item-icon"><?= Icons::svg('chart') ?></span>
-                        <span class="sheet-item-text">Statistics</span>
-                        <span class="sheet-item-badge">Phase 5</span>
-                    </span>
                 </li>
                 <li>
                     <form method="post" action="/logout">

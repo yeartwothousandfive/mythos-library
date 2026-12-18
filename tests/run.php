@@ -6,10 +6,12 @@ declare(strict_types=1);
 require_once __DIR__ . '/../src/autoload.php';
 
 use Mythos\Config\Config;
+use Mythos\Controllers\AnnotationController;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
 use Mythos\Controllers\OrganizationController;
 use Mythos\Controllers\ReaderController;
+use Mythos\Controllers\StatsController;
 use Mythos\Controllers\UploadController;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
@@ -18,9 +20,11 @@ use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\Router;
 use Mythos\Core\View;
+use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
+use Mythos\Repositories\StatsRepository;
 use Mythos\Services\BookExtractor;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\LocalStorage;
@@ -144,7 +148,7 @@ function removeDirRecursive(string $dir): void
     @rmdir($dir);
 }
 
-echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2 + Phase 3 + Phase 4) ===\n\n";
+echo "=== Mythos Library — Automated Test Suite (Phase 1 + Phase 2 + Phase 3 + Phase 4 + Phase 5) ===\n\n";
 
 // 1. Test open-redirect protection on next path
 echo "1. Auth::sanitizeNextPath()\n";
@@ -293,6 +297,10 @@ try {
         $pdo->exec('CREATE TABLE collections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
         $pdo->exec('CREATE TABLE collection_books (collection_id INTEGER NOT NULL, book_id INTEGER NOT NULL, added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (collection_id, book_id))');
         $pdo->exec('CREATE TABLE reading_progress (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NOT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, progress_percent REAL NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (book_id, format))');
+        $pdo->exec('CREATE TABLE bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, label TEXT NOT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, title TEXT NULL, body TEXT NOT NULL, position_json TEXT NULL, location_label TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE highlights (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, selected_text TEXT NOT NULL, color TEXT NOT NULL DEFAULT "amber", note TEXT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE reading_history (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, opened_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, ended_at TEXT NULL, duration_seconds INTEGER NOT NULL DEFAULT 0, progress_start REAL NULL, progress_end REAL NULL)');
 
         // RateLimiter tests
         $limiter = new RateLimiter($pdo, $config->appKey());
@@ -321,11 +329,15 @@ try {
         $repo = new BookRepository($pdo);
         $readingRepo = new ReadingRepository($pdo);
         $orgRepo = new OrganizationRepository($pdo);
+        $annRepo = new AnnotationRepository($pdo);
+        $statsRepo = new StatsRepository($pdo);
         $libCtrl = new LibraryController($config, $repo, $view, $readingRepo, $orgRepo);
-        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo, $orgRepo);
+        $bookCtrl = new BookController($config, $repo, $storage, $view, $readingRepo, $orgRepo, $annRepo, $statsRepo);
         $uploadCtrl = new UploadController($config, $repo, $storage);
-        $readerCtrl = new ReaderController($config, $repo, $readingRepo, $storage, $view);
+        $readerCtrl = new ReaderController($config, $repo, $readingRepo, $storage, $view, $annRepo);
         $orgCtrl = new OrganizationController($config, $repo, $orgRepo, $view, $readingRepo);
+        $annCtrl = new AnnotationController($config, $repo, $annRepo, $view);
+        $statsCtrl = new StatsController($config, $repo, $statsRepo, $view);
 
         $router = new Router();
         $router->get('/library', [$libCtrl, 'index'], requireAuth: true);
@@ -373,14 +385,37 @@ try {
         $router->post('/tags/{id}/edit', [$orgCtrl, 'updateTag'], requireAuth: true);
         $router->post('/tags/{id}/delete', [$orgCtrl, 'deleteTag'], requireAuth: true);
         $router->get('/api/search', [$orgCtrl, 'quickSearch'], requireAuth: true);
+        // Phase 5 routes
+        $router->get('/annotations', [$annCtrl, 'index'], requireAuth: true);
+        $router->get('/books/{id}/annotations/export', [$annCtrl, 'exportMarkdown'], requireAuth: true);
+        $router->get('/api/books/{id}/annotations', [$annCtrl, 'listForBook'], requireAuth: true);
+        $router->post('/api/books/{id}/bookmarks', [$annCtrl, 'createBookmark'], requireAuth: true);
+        $router->post('/api/books/{id}/bookmarks/{itemId}/update', [$annCtrl, 'updateBookmark'], requireAuth: true);
+        $router->post('/api/books/{id}/bookmarks/{itemId}/delete', [$annCtrl, 'deleteBookmark'], requireAuth: true);
+        $router->post('/api/books/{id}/highlights', [$annCtrl, 'createHighlight'], requireAuth: true);
+        $router->post('/api/books/{id}/highlights/{itemId}/update', [$annCtrl, 'updateHighlight'], requireAuth: true);
+        $router->post('/api/books/{id}/highlights/{itemId}/delete', [$annCtrl, 'deleteHighlight'], requireAuth: true);
+        $router->post('/api/books/{id}/notes', [$annCtrl, 'createNote'], requireAuth: true);
+        $router->post('/api/books/{id}/notes/{itemId}/update', [$annCtrl, 'updateNote'], requireAuth: true);
+        $router->post('/api/books/{id}/notes/{itemId}/delete', [$annCtrl, 'deleteNote'], requireAuth: true);
+        $router->get('/stats', [$statsCtrl, 'stats'], requireAuth: true);
+        $router->get('/history', [$statsCtrl, 'history'], requireAuth: true);
+        $router->post('/history/{id}/delete', [$statsCtrl, 'deleteHistory'], requireAuth: true);
+        $router->post('/api/books/{id}/sessions', [$statsCtrl, 'startSession'], requireAuth: true);
+        $router->post('/api/books/{id}/sessions/{sessionId}', [$statsCtrl, 'updateSession'], requireAuth: true);
 
-        // Verify unauthenticated blocking on Phase 1, Phase 2 & Phase 4 routes
+        // Verify unauthenticated blocking on Phase 1, Phase 2, Phase 4 & Phase 5 routes
         assertTrue($router->dispatch(new Request('GET', '/library'), $auth, $view)->status() === 302, 'Unauthenticated GET /library redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'Unauthenticated GET /manage redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/books/1/cover'), $auth, $view)->status() === 302, 'Unauthenticated GET /books/1/cover is blocked');
         assertTrue($router->dispatch(new Request('POST', '/api/uploads/init', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated POST /api/uploads/init returns 401 JSON');
         assertTrue($router->dispatch(new Request('GET', '/collections'), $auth, $view)->status() === 302, 'Unauthenticated GET /collections redirects to /');
         assertTrue($router->dispatch(new Request('GET', '/api/search', ['q' => 'test'], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated GET /api/search returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/annotations'), $auth, $view)->status() === 302, 'Unauthenticated GET /annotations redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/stats'), $auth, $view)->status() === 302, 'Unauthenticated GET /stats redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/history'), $auth, $view)->status() === 302, 'Unauthenticated GET /history redirects to /');
+        assertTrue($router->dispatch(new Request('GET', '/api/books/1/annotations', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated GET /api/books/1/annotations returns 401 JSON');
+        assertTrue($router->dispatch(new Request('POST', '/api/books/1/sessions', [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'Unauthenticated POST /api/books/1/sessions returns 401 JSON');
 
         // Unlock with valid 6-digit PIN
         $loginResult = $auth->attemptLogin('482913', '203.0.113.5');
@@ -841,6 +876,223 @@ try {
         $router->dispatch(new Request('POST', "/collections/{$colId}/delete", [], ['_csrf' => $csrf]), $auth, $view);
         assertTrue($orgRepo->findCollectionById($colId) === null && $repo->findBookById($b3) !== null, 'Deleting collection removes collection while preserving books');
 
+        // =====================================================================
+        // Phase 5: Bookmarks, Notes, Highlights, Reading History & Statistics
+        // =====================================================================
+        echo "\n10. Phase 5 Bookmarks, Highlights, Notes, Reading History & Statistics\n";
+
+        $b1Data = $repo->findBookById($b1);
+        $b1FileId = (int) $b1Data['files'][0]['id'];
+        $b2Data = $repo->findBookById($b2);
+        $b2FileId = (int) $b2Data['files'][0]['id'];
+
+        // Bookmark CRUD + CSRF protection
+        $bmBadCsrf = $router->dispatch(new Request('POST', "/api/books/{$b1}/bookmarks", [], [], ['accept' => 'application/json', 'x-csrf-token' => 'invalid'], '127.0.0.1', false, json_encode([
+            'label' => 'The Undertomb',
+            'position' => ['cfi' => 'epubcfi(/6/6!/4/2/1:0)', 'fraction' => 0.35],
+        ])), $auth, $view);
+        assertTrue($bmBadCsrf->status() === 403, 'Create bookmark rejects invalid CSRF token with 403');
+
+        $bmCreate = $router->dispatch(new Request('POST', "/api/books/{$b1}/bookmarks", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'epub',
+            'file_id' => $b1FileId,
+            'label' => 'The Undertomb',
+            'location_label' => 'Chapter 3',
+            'position' => ['cfi' => 'epubcfi(/6/6!/4/2/1:0)', 'fraction' => 0.35],
+        ])), $auth, $view);
+        $bmData = json_decode($bmCreate->body(), true);
+        assertTrue($bmCreate->status() === 201 && !empty($bmData['bookmark']['id']), 'Creates bookmark via JSON API');
+        $bmId = (int) $bmData['bookmark']['id'];
+
+        $bmUpdate = $router->dispatch(new Request('POST', "/api/books/{$b1}/bookmarks/{$bmId}/update", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'label' => 'The Undertomb Entrance',
+        ])), $auth, $view);
+        $bmUpdated = json_decode($bmUpdate->body(), true);
+        assertTrue($bmUpdate->status() === 200 && ($bmUpdated['bookmark']['label'] ?? '') === 'The Undertomb Entrance', 'Renames bookmark cleanly');
+
+        // Highlight CRUD + color sanitization
+        $hlEmpty = $router->dispatch(new Request('POST', "/api/books/{$b1}/highlights", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'selected_text' => '   ',
+            'position' => ['cfi' => 'epubcfi(/6/6!/4/4/1:0)'],
+        ])), $auth, $view);
+        assertTrue($hlEmpty->status() === 422, 'Rejects empty highlight text');
+
+        $hlCreate = $router->dispatch(new Request('POST', "/api/books/{$b1}/highlights", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'epub',
+            'file_id' => $b1FileId,
+            'selected_text' => 'Freedom is a heavy load, a great and strange burden for the spirit to undertake.',
+            'color' => 'neon-invalid-color',
+            'note' => 'Core theme of Tenar choosing her own path.',
+            'location_label' => 'Chapter 10',
+            'position' => ['cfi' => 'epubcfi(/6/12!/4/8/1:0)', 'fraction' => 0.78],
+        ])), $auth, $view);
+        $hlData = json_decode($hlCreate->body(), true);
+        assertTrue($hlCreate->status() === 201 && ($hlData['highlight']['color'] ?? '') === 'amber', 'Creates highlight and sanitizes unknown color to amber');
+        $hlId = (int) $hlData['highlight']['id'];
+
+        $hlUpdate = $router->dispatch(new Request('POST', "/api/books/{$b1}/highlights/{$hlId}/update", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'color' => 'sage',
+            'note' => 'Updated reflection on freedom and identity.',
+        ])), $auth, $view);
+        $hlUpdated = json_decode($hlUpdate->body(), true);
+        assertTrue($hlUpdate->status() === 200 && ($hlUpdated['highlight']['color'] ?? '') === 'sage' && str_contains((string) ($hlUpdated['highlight']['note'] ?? ''), 'Updated reflection'), 'Updates highlight color and commentary');
+
+        // Note CRUD (anchored + book-level)
+        $noteCreate = $router->dispatch(new Request('POST', "/api/books/{$b1}/notes", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'epub',
+            'file_id' => $b1FileId,
+            'title' => 'Labyrinth Symbolism',
+            'body' => 'The darkness of the labyrinth mirrors Arha losing her true name.',
+            'location_label' => 'Chapter 5',
+            'position' => ['cfi' => 'epubcfi(/6/8!/4/2/1:0)', 'fraction' => 0.45],
+        ])), $auth, $view);
+        $noteData = json_decode($noteCreate->body(), true);
+        assertTrue($noteCreate->status() === 201 && ($noteData['note']['title'] ?? '') === 'Labyrinth Symbolism', 'Creates anchored reading note');
+        $noteId = (int) $noteData['note']['id'];
+
+        $noteCreate2 = $router->dispatch(new Request('POST', "/api/books/{$b2}/notes", [], [
+            '_csrf' => $csrf,
+            'title' => 'Worldbuilding',
+            'body' => 'Every island in the Archipelago has distinct customs.',
+        ]), $auth, $view);
+        assertTrue($noteCreate2->status() === 302, 'Creates book-level note via standard form POST');
+
+        $noteUpdate = $router->dispatch(new Request('POST', "/api/books/{$b1}/notes/{$noteId}/update", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'title' => 'Labyrinth & True Names',
+            'body' => 'Updated note on Tenar reclaiming her true name.',
+        ])), $auth, $view);
+        $noteUpdated = json_decode($noteUpdate->body(), true);
+        assertTrue($noteUpdate->status() === 200 && ($noteUpdated['note']['title'] ?? '') === 'Labyrinth & True Names', 'Updates note title and body');
+
+        // List book annotations JSON API
+        $listAnnRes = $router->dispatch(new Request('GET', "/api/books/{$b1}/annotations", ['format' => 'epub'], [], ['accept' => 'application/json']), $auth, $view);
+        $listAnnData = json_decode($listAnnRes->body(), true);
+        assertTrue(
+            $listAnnRes->status() === 200
+            && count($listAnnData['annotations']['bookmarks'] ?? []) === 1
+            && count($listAnnData['annotations']['highlights'] ?? []) === 1
+            && count($listAnnData['annotations']['notes'] ?? []) === 1,
+            'GET /api/books/{id}/annotations returns bookmarks, highlights, and notes'
+        );
+
+        // Deep-link reader to saved highlight & verify annotations payload embedded
+        $deepReadRes = $router->dispatch(new Request('GET', "/books/{$b1}/read", ['highlight' => (string) $hlId]), $auth, $view);
+        assertTrue(
+            $deepReadRes->status() === 200
+            && str_contains($deepReadRes->body(), 'epubcfi(/6/12!/4/8/1:0)')
+            && str_contains($deepReadRes->body(), 'id="annotations-sheet"')
+            && str_contains($deepReadRes->body(), 'id="selection-bar"'),
+            'Reader deep-link resolves highlight target and renders Notebook & selection bar'
+        );
+
+        // Book detail renders Notebook & Export Markdown button
+        $bookDetailP5 = $router->dispatch(new Request('GET', "/books/{$b1}"), $auth, $view);
+        assertTrue(
+            $bookDetailP5->status() === 200
+            && str_contains($bookDetailP5->body(), 'Notebook (3)')
+            && str_contains($bookDetailP5->body(), 'Freedom is a heavy load')
+            && str_contains($bookDetailP5->body(), 'Labyrinth &amp; True Names')
+            && str_contains($bookDetailP5->body(), "/books/{$b1}/annotations/export"),
+            'Book detail page renders highlights, notes, bookmarks, and Export Markdown link'
+        );
+
+        // Markdown export
+        $exportRes = $router->dispatch(new Request('GET', "/books/{$b1}/annotations/export"), $auth, $view);
+        assertTrue(
+            $exportRes->status() === 200
+            && str_contains((string) $exportRes->header('Content-Type'), 'text/markdown')
+            && str_contains((string) $exportRes->header('Content-Disposition'), 'attachment')
+            && str_contains($exportRes->body(), '# The Tombs of Atuan')
+            && str_contains($exportRes->body(), 'Freedom is a heavy load')
+            && str_contains($exportRes->body(), 'Labyrinth & True Names')
+            && str_contains($exportRes->body(), 'The Undertomb Entrance'),
+            'GET /books/{id}/annotations/export streams Markdown with highlights, notes, and bookmarks'
+        );
+
+        // Cross-library Notebook filtering (type, color, search)
+        $nbAll = $router->dispatch(new Request('GET', '/annotations'), $auth, $view);
+        assertTrue($nbAll->status() === 200 && str_contains($nbAll->body(), 'Personal Notebook') && str_contains($nbAll->body(), 'Worldbuilding'), 'GET /annotations renders cross-book notebook');
+        $nbSage = $annRepo->listAllAnnotations(['type' => 'highlight', 'color' => 'sage']);
+        assertTrue(count($nbSage) === 1 && $nbSage[0]['id'] === $hlId, 'Notebook filters highlights by color');
+        $nbRose = $annRepo->listAllAnnotations(['type' => 'highlight', 'color' => 'rose']);
+        assertTrue(count($nbRose) === 0, 'Notebook excludes non-matching highlight colors');
+        $nbSearch = $annRepo->listAllAnnotations(['q' => 'archipelago customs']);
+        assertTrue(count($nbSearch) === 1 && $nbSearch[0]['type'] === 'note', 'Notebook multi-word search matches note content');
+
+        // Delete bookmark & verify cleanup
+        $bmDel = $router->dispatch(new Request('POST', "/api/books/{$b1}/bookmarks/{$bmId}/delete", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf]), $auth, $view);
+        assertTrue($bmDel->status() === 200 && $annRepo->findBookmark($b1, $bmId) === null, 'Deletes bookmark via JSON API');
+
+        // Reading history sessions API (start, update, never shrink, clamp)
+        $sessStartRes = $router->dispatch(new Request('POST', "/api/books/{$b1}/sessions", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'format' => 'epub',
+            'file_id' => $b1FileId,
+            'progress_start' => 20.0,
+        ])), $auth, $view);
+        $sessStartData = json_decode($sessStartRes->body(), true);
+        assertTrue($sessStartRes->status() === 201 && !empty($sessStartData['session_id']), 'POST /api/books/{id}/sessions starts reading session');
+        $sessionId = (int) $sessStartData['session_id'];
+
+        $sessUpdRes = $router->dispatch(new Request('POST', "/api/books/{$b1}/sessions/{$sessionId}", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'duration_seconds' => 1800,
+            'progress_end' => 45.5,
+        ])), $auth, $view);
+        assertTrue($sessUpdRes->status() === 200, 'Updates reading session duration and ending progress');
+
+        // Late out-of-order smaller duration beacon must not shrink recorded duration
+        $router->dispatch(new Request('POST', "/api/books/{$b1}/sessions/{$sessionId}", [], [], ['accept' => 'application/json', 'x-csrf-token' => $csrf], '127.0.0.1', false, json_encode([
+            'duration_seconds' => 600,
+            'progress_end' => 46.0,
+        ])), $auth, $view);
+        $histForB1 = $statsRepo->listHistoryForBook($b1);
+        assertTrue(count($histForB1) === 1 && $histForB1[0]['duration_seconds'] === 1800 && $histForB1[0]['progress_delta'] === 26.0, 'Preserves monotonic session duration and computes progress delta');
+
+        // Seed multi-day sessions for deterministic streak & statistics verification
+        $refNow = new DateTimeImmutable('2026-12-18 12:00:00', new DateTimeZone('UTC'));
+        $sDay0 = $statsRepo->startSession($b2, $b2FileId, 'epub', 10.0, '2026-12-18 09:00:00');
+        $statsRepo->updateSession($b2, $sDay0, 1200, 25.0, '2026-12-18 09:20:00');
+        $sDay1 = $statsRepo->startSession($b2, $b2FileId, 'epub', 0.0, '2026-12-17 20:00:00');
+        $statsRepo->updateSession($b2, $sDay1, 900, 10.0, '2026-12-17 20:15:00');
+        $sDay2 = $statsRepo->startSession($b1, $b1FileId, 'epub', 50.0, '2026-12-16 21:00:00');
+        $statsRepo->updateSession($b1, $sDay2, 2400, 100.0, '2026-12-16 21:40:00');
+        // Older 4-day streak in November
+        foreach (['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13'] as $oldDay) {
+            $oldS = $statsRepo->startSession($b1, $b1FileId, 'epub', 0.0, $oldDay . ' 19:00:00');
+            $statsRepo->updateSession($b1, $oldS, 600, 10.0, $oldDay . ' 19:10:00');
+        }
+
+        $overview = $statsRepo->overview($refNow);
+        assertTrue($overview['reading']['current_streak_days'] === 3, 'Computes current consecutive 3-day reading streak');
+        assertTrue($overview['reading']['longest_streak_days'] === 4, 'Computes longest historical 4-day reading streak');
+        assertTrue($overview['reading']['total_seconds'] >= 8700 && $overview['reading']['total_sessions'] === 8, 'Aggregates total reading time and session count');
+        assertTrue(count($overview['daily_activity']) === 30 && count($overview['monthly_activity']) === 12, 'Produces 30-day daily and 12-month monthly chart series');
+        assertTrue($overview['annotations']['highlights'] === 1 && $overview['annotations']['notes'] === 2, 'Reports accurate notebook annotation counts');
+        assertTrue(StatsRepository::formatDuration(3900) === '1h 5m' && StatsRepository::formatDuration(45) === '45s', 'Formats reading durations cleanly');
+
+        // Render Statistics & History pages and verify CSP safety (no inline style=)
+        $statsPage = $router->dispatch(new Request('GET', '/stats'), $auth, $view);
+        assertTrue(
+            $statsPage->status() === 200
+            && str_contains($statsPage->body(), 'Personal Statistics')
+            && str_contains($statsPage->body(), 'Last 30 Days')
+            && str_contains($statsPage->body(), '12-Month Activity')
+            && !str_contains($statsPage->body(), 'style="'),
+            'GET /stats renders charts & KPIs cleanly without CSP-violating inline styles'
+        );
+
+        $historyPage = $router->dispatch(new Request('GET', '/history'), $auth, $view);
+        assertTrue(
+            $historyPage->status() === 200
+            && str_contains($historyPage->body(), 'Reading History')
+            && str_contains($historyPage->body(), 'The Tombs of Atuan')
+            && !str_contains($historyPage->body(), 'style="'),
+            'GET /history renders chronological reading sessions without inline styles'
+        );
+
+        // Delete a reading history entry
+        $delHistRes = $router->dispatch(new Request('POST', "/history/{$sDay0}/delete", [], ['_csrf' => $csrf, 'return_to' => '/history']), $auth, $view);
+        assertTrue($delHistRes->status() === 302 && $statsRepo->overview($refNow)['reading']['total_sessions'] === 7, 'Removes a single reading history entry cleanly');
+
         // Lock destroys session and blocks again
         $auth->lock();
         assertTrue($router->dispatch(new Request('GET', '/manage'), $auth, $view)->status() === 302, 'After lock(), GET /manage is immediately blocked again');
@@ -848,6 +1100,10 @@ try {
         assertTrue($router->dispatch(new Request('POST', "/api/books/{$bookId}/progress", [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), POST /api/books/{id}/progress returns 401 JSON');
         assertTrue($router->dispatch(new Request('GET', '/collections'), $auth, $view)->status() === 302, 'After lock(), GET /collections is immediately blocked');
         assertTrue($router->dispatch(new Request('GET', '/api/search', ['q' => 'Earthsea'], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), GET /api/search returns 401 JSON');
+        assertTrue($router->dispatch(new Request('GET', '/annotations'), $auth, $view)->status() === 302, 'After lock(), GET /annotations is immediately blocked');
+        assertTrue($router->dispatch(new Request('GET', '/stats'), $auth, $view)->status() === 302, 'After lock(), GET /stats is immediately blocked');
+        assertTrue($router->dispatch(new Request('GET', '/history'), $auth, $view)->status() === 302, 'After lock(), GET /history is immediately blocked');
+        assertTrue($router->dispatch(new Request('POST', "/api/books/{$b1}/sessions", [], [], ['accept' => 'application/json']), $auth, $view)->status() === 401, 'After lock(), POST /api/books/{id}/sessions returns 401 JSON');
     } else {
         echo "  [SKIP] pdo_sqlite not installed; skipping in-memory DB tests.\n";
     }

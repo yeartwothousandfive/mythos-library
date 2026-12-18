@@ -1,4 +1,5 @@
-/* Mythos Library — clean plain-text (TXT) reader engine */
+/* Mythos Library — clean plain-text (TXT) reader engine
+   Phase 5: inline <mark> highlights, text-selection hooks, & position jumping */
 
 const FONT_STACKS = {
     publisher: 'Georgia, "Palatino Linotype", "Book Antiqua", serif',
@@ -50,6 +51,19 @@ function splitParagraphs(text) {
     return paragraphs.length > 0 ? paragraphs : ['(Empty text file)'];
 }
 
+function charOffsetInParagraph(paragraphEl, targetNode, targetOffset) {
+    const walker = document.createTreeWalker(paragraphEl, NodeFilter.SHOW_TEXT);
+    let offset = 0;
+    let node;
+    while ((node = walker.nextNode())) {
+        if (node === targetNode) {
+            return offset + targetOffset;
+        }
+        offset += node.nodeValue?.length || 0;
+    }
+    return offset;
+}
+
 export async function mount(ctx) {
     ctx.setKind('reflow');
     ctx.edgeButtons(false);
@@ -92,6 +106,89 @@ export async function mount(ctx) {
         ctx.setToc(toc);
     }
 
+    /* ---------- Highlight rendering ---------- */
+
+    function renderParagraphHighlights(paraIndex, spans) {
+        const p = nodes[paraIndex];
+        const raw = paragraphs[paraIndex];
+        if (!p || typeof raw !== 'string') return;
+
+        if (!spans || spans.length === 0) {
+            p.textContent = raw;
+            return;
+        }
+
+        const sorted = spans
+            .map((s) => ({
+                id: s.id,
+                color: s.color || 'amber',
+                start: Math.max(0, Math.min(raw.length, s.start)),
+                end: Math.max(0, Math.min(raw.length, s.end)),
+            }))
+            .filter((s) => s.end > s.start)
+            .sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+
+        const frag = document.createDocumentFragment();
+        let cursor = 0;
+        for (const span of sorted) {
+            const start = Math.max(cursor, span.start);
+            if (start >= span.end) continue;
+            if (start > cursor) {
+                frag.append(document.createTextNode(raw.slice(cursor, start)));
+            }
+            const mark = document.createElement('mark');
+            mark.className = `txt-hl txt-hl-${span.color}`;
+            mark.dataset.hlId = String(span.id);
+            mark.textContent = raw.slice(start, span.end);
+            frag.append(mark);
+            cursor = span.end;
+        }
+        if (cursor < raw.length) {
+            frag.append(document.createTextNode(raw.slice(cursor)));
+        }
+        p.replaceChildren(frag);
+    }
+
+    const highlightedParas = new Set();
+
+    function setHighlights(list) {
+        const byPara = new Map();
+        for (const hl of (Array.isArray(list) ? list : [])) {
+            const pos = hl?.position;
+            if (!pos || typeof pos.paraIndex !== 'number') continue;
+            const raw = paragraphs[pos.paraIndex];
+            if (typeof raw !== 'string') continue;
+
+            let start = typeof pos.startOffset === 'number' ? pos.startOffset : -1;
+            let end = typeof pos.endOffset === 'number' ? pos.endOffset : -1;
+            if ((start < 0 || end <= start) && typeof hl.selected_text === 'string' && hl.selected_text.length > 0) {
+                const idx = raw.indexOf(hl.selected_text);
+                if (idx !== -1) {
+                    start = idx;
+                    end = idx + hl.selected_text.length;
+                }
+            }
+            if (start >= 0 && end > start) {
+                if (!byPara.has(pos.paraIndex)) byPara.set(pos.paraIndex, []);
+                byPara.get(pos.paraIndex).push({ id: hl.id, color: hl.color, start, end });
+            }
+        }
+
+        // Clear paragraphs that no longer have highlights
+        for (const oldIdx of highlightedParas) {
+            if (!byPara.has(oldIdx)) {
+                renderParagraphHighlights(oldIdx, []);
+                highlightedParas.delete(oldIdx);
+            }
+        }
+        for (const [paraIdx, spans] of byPara.entries()) {
+            renderParagraphHighlights(paraIdx, spans);
+            highlightedParas.add(paraIdx);
+        }
+    }
+
+    /* ---------- Typography & scroll tracking ---------- */
+
     function applyPrefs(prefs) {
         const anchor = findTopParagraphIndex();
         const scale = Math.max(70, Math.min(260, Number(prefs.fontSize) || 100)) / 100;
@@ -132,9 +229,13 @@ export async function mount(ctx) {
         return active;
     }
 
-    function reportPosition() {
+    function currentFraction() {
         const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        const fraction = maxScroll > 0 ? Math.max(0, Math.min(1, scroller.scrollTop / maxScroll)) : 1;
+        return maxScroll > 0 ? Math.max(0, Math.min(1, scroller.scrollTop / maxScroll)) : 1;
+    }
+
+    function reportPosition() {
+        const fraction = currentFraction();
         const paraIndex = findTopParagraphIndex();
         const tocItem = activeTocItem(paraIndex);
 
@@ -151,23 +252,37 @@ export async function mount(ctx) {
         });
     }
 
-    // Apply initial typography before restoring position
-    applyPrefs(ctx.prefs);
-
-    // Restore saved paragraph or fraction
-    if (ctx.saved) {
-        if (typeof ctx.saved.paraIndex === 'number' && nodes[ctx.saved.paraIndex]) {
-            scroller.scrollTop = Math.max(0, nodes[ctx.saved.paraIndex].offsetTop - 72);
-        } else if (typeof ctx.saved.fraction === 'number') {
+    function goToPosition(pos) {
+        if (!pos || typeof pos !== 'object') return;
+        if (typeof pos.paraIndex === 'number' && nodes[pos.paraIndex]) {
+            const target = nodes[pos.paraIndex];
+            scroller.scrollTop = Math.max(0, target.offsetTop - 84);
+            target.classList.remove('txt-pulse');
+            void target.offsetWidth;
+            target.classList.add('txt-pulse');
+            window.setTimeout(() => target.classList.remove('txt-pulse'), 1400);
+            reportPosition();
+        } else if (typeof pos.fraction === 'number') {
             const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-            scroller.scrollTop = Math.round(Math.max(0, Math.min(1, ctx.saved.fraction)) * maxScroll);
+            scroller.scrollTop = Math.round(Math.max(0, Math.min(1, pos.fraction)) * maxScroll);
+            reportPosition();
         }
     }
 
-    reportPosition();
+    // Apply initial typography before restoring position
+    applyPrefs(ctx.prefs);
+
+    // Restore deep-linked annotation target or saved paragraph/fraction
+    const startPosition = ctx.initialTarget?.position || ctx.saved;
+    if (startPosition) {
+        goToPosition(startPosition);
+    } else {
+        reportPosition();
+    }
 
     let scrollRaf = 0;
     const onScroll = () => {
+        ctx.markActivity?.();
         if (scrollRaf) return;
         scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
@@ -176,10 +291,74 @@ export async function mount(ctx) {
     };
     scroller.addEventListener('scroll', onScroll, { passive: true });
 
+    /* ---------- Text selection for highlights ---------- */
+
+    let selTimer = 0;
+    function inspectSelection() {
+        const sel = window.getSelection?.();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            ctx.onTextSelect?.(null);
+            return;
+        }
+        const range = sel.getRangeAt(0);
+        if (!article.contains(range.startContainer) || !article.contains(range.endContainer)) {
+            ctx.onTextSelect?.(null);
+            return;
+        }
+        const text = sel.toString().trim();
+        if (!text) {
+            ctx.onTextSelect?.(null);
+            return;
+        }
+
+        const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? range.startContainer
+            : range.startContainer.parentElement;
+        const p = startEl?.closest?.('p[data-idx]');
+        if (!p) {
+            ctx.onTextSelect?.(null);
+            return;
+        }
+
+        const paraIndex = Number(p.dataset.idx);
+        const rawText = paragraphs[paraIndex] || '';
+        const startOffset = charOffsetInParagraph(p, range.startContainer, range.startOffset);
+        let endOffset = p.contains(range.endContainer)
+            ? charOffsetInParagraph(p, range.endContainer, range.endOffset)
+            : rawText.length;
+        if (endOffset <= startOffset) {
+            endOffset = Math.min(rawText.length, startOffset + text.length);
+        }
+
+        const rect = range.getBoundingClientRect();
+        ctx.onTextSelect?.({
+            text: rawText.slice(startOffset, endOffset) || text,
+            rect,
+            position: {
+                paraIndex,
+                startOffset,
+                endOffset,
+                fraction: currentFraction(),
+            },
+            clearSelection: () => {
+                try {
+                    sel.removeAllRanges();
+                } catch {}
+            },
+        });
+    }
+
+    const scheduleInspect = () => {
+        window.clearTimeout(selTimer);
+        selTimer = window.setTimeout(inspectSelection, 120);
+    };
+    document.addEventListener('selectionchange', scheduleInspect);
+
     let downX = 0;
     let downY = 0;
     let moved = false;
     scroller.addEventListener('pointerdown', (event) => {
+        ctx.markActivity?.();
         downX = event.clientX;
         downY = event.clientY;
         moved = false;
@@ -188,8 +367,17 @@ export async function mount(ctx) {
         if (Math.hypot(event.clientX - downX, event.clientY - downY) > 12) moved = true;
     }, { passive: true });
 
-    const onClick = () => {
+    const onClick = (event) => {
         if (moved) return;
+        const mark = event.target instanceof Element ? event.target.closest('mark[data-hl-id]') : null;
+        if (mark) {
+            const hlId = Number(mark.dataset.hlId);
+            if (hlId > 0) {
+                event.stopPropagation();
+                ctx.onHighlightClick?.(hlId);
+                return;
+            }
+        }
         const sel = window.getSelection?.();
         if (sel && sel.toString().trim().length > 0) return;
         ctx.toggleChrome();
@@ -197,6 +385,7 @@ export async function mount(ctx) {
     scroller.addEventListener('click', onClick);
 
     return {
+        supportsSelection: true,
         prev: () => scroller.scrollBy({ top: -Math.round(scroller.clientHeight * 0.85), behavior: 'smooth' }),
         next: () => scroller.scrollBy({ top: Math.round(scroller.clientHeight * 0.85), behavior: 'smooth' }),
         seek: (fraction) => {
@@ -205,17 +394,17 @@ export async function mount(ctx) {
             reportPosition();
         },
         goToToc: (item) => {
-            const node = nodes[item.paraIndex];
-            if (node) {
-                scroller.scrollTop = Math.max(0, node.offsetTop - 72);
-                reportPosition();
-            }
+            goToPosition({ paraIndex: item.paraIndex });
         },
+        goToPosition,
+        setHighlights,
         applyPrefs: (nextPrefs) => {
             applyPrefs(nextPrefs);
             reportPosition();
         },
         destroy: () => {
+            window.clearTimeout(selTimer);
+            document.removeEventListener('selectionchange', scheduleInspect);
             cancelAnimationFrame(scrollRaf);
             scroller.removeEventListener('scroll', onScroll);
             scroller.removeEventListener('click', onClick);

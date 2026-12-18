@@ -54,12 +54,13 @@ export async function mount(ctx) {
     // Measure page 1 to set initial dimensions for every placeholder slot
     const firstPage = await pdf.getPage(1);
     const defaultVp = firstPage.getViewport({ scale: 1 });
-    let zoom = typeof ctx.saved?.zoom === 'number'
-        ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, ctx.saved.zoom))
-        : 1.0;
+    const startPos = ctx.initialTarget?.position || ctx.saved;
+    let zoom = typeof startPos?.zoom === 'number'
+        ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, startPos.zoom))
+        : (typeof ctx.saved?.zoom === 'number' ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, ctx.saved.zoom)) : 1.0);
 
-    let currentPage = typeof ctx.saved?.page === 'number'
-        ? Math.max(1, Math.min(numPages, Math.round(ctx.saved.page)))
+    let currentPage = typeof startPos?.page === 'number'
+        ? Math.max(1, Math.min(numPages, Math.round(startPos.page)))
         : 1;
 
     const zoomOutput = document.getElementById('val-zoom');
@@ -286,6 +287,7 @@ export async function mount(ctx) {
     // Scroll reporting
     let scrollRaf = 0;
     const onScroll = () => {
+        ctx.markActivity?.();
         if (scrollRaf) return;
         scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
@@ -302,6 +304,7 @@ export async function mount(ctx) {
     let tapTimer = 0;
 
     scroller.addEventListener('pointerdown', (event) => {
+        ctx.markActivity?.();
         downX = event.clientX;
         downY = event.clientY;
         moved = false;
@@ -362,6 +365,15 @@ export async function mount(ctx) {
             if (!Array.isArray(dest) || !dest[0]) return;
             const pageIndex = await pdf.getPageIndex(dest[0]);
             scrollToPage(pageIndex + 1, false);
+        },
+        goToPosition: (pos) => {
+            if (!pos || typeof pos !== 'object') return;
+            if (typeof pos.page === 'number') {
+                scrollToPage(pos.page, false);
+            } else if (typeof pos.fraction === 'number') {
+                const target = 1 + Math.round(Math.max(0, Math.min(1, pos.fraction)) * Math.max(0, numPages - 1));
+                scrollToPage(target, false);
+            }
         },
         zoomIn: () => setZoom(zoom + ZOOM_STEP),
         zoomOut: () => setZoom(zoom - ZOOM_STEP),

@@ -10,6 +10,7 @@ use Mythos\Core\Flash;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
+use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Services\FileValidator;
@@ -17,8 +18,8 @@ use Mythos\Storage\StorageInterface;
 use Throwable;
 
 /**
- * Phase 3 — built-in readers (EPUB/MOBI/CBZ via foliate-js, PDF via PDF.js, plain TXT)
- * and format-specific progress saving.
+ * Phase 3 & 5 — built-in readers (EPUB/MOBI/CBZ via foliate-js, PDF via PDF.js, plain TXT),
+ * format-specific progress saving, and in-reader bookmarks, highlights & notes.
  */
 final class ReaderController
 {
@@ -27,19 +28,22 @@ final class ReaderController
     private ReadingRepository $reading;
     private StorageInterface $storage;
     private View $view;
+    private ?AnnotationRepository $annotations;
 
     public function __construct(
         Config $config,
         BookRepository $books,
         ReadingRepository $reading,
         StorageInterface $storage,
-        View $view
+        View $view,
+        ?AnnotationRepository $annotations = null
     ) {
         $this->config = $config;
         $this->books = $books;
         $this->reading = $reading;
         $this->storage = $storage;
         $this->view = $view;
+        $this->annotations = $annotations;
     }
 
     /**
@@ -94,11 +98,55 @@ final class ReaderController
             return Response::redirect('/books/' . $bookId);
         }
 
+        // Optional deep-link jump target (?bookmark=ID, ?highlight=ID, or ?note=ID)
+        $initialTarget = null;
+        $targetFileId = null;
+        $targetFormat = null;
+        if ($this->annotations !== null) {
+            try {
+                $bmId = $this->parseId($request->query('bookmark'));
+                $hlId = $this->parseId($request->query('highlight'));
+                $noteId = $this->parseId($request->query('note'));
+                if ($bmId !== null) {
+                    $bm = $this->annotations->findBookmark($bookId, $bmId);
+                    if ($bm !== null && is_array($bm['position'])) {
+                        $initialTarget = ['type' => 'bookmark', 'id' => $bmId, 'position' => $bm['position']];
+                        $targetFileId = $bm['book_file_id'];
+                        $targetFormat = $bm['format'];
+                    }
+                } elseif ($hlId !== null) {
+                    $hl = $this->annotations->findHighlight($bookId, $hlId);
+                    if ($hl !== null && is_array($hl['position'])) {
+                        $initialTarget = ['type' => 'highlight', 'id' => $hlId, 'position' => $hl['position']];
+                        $targetFileId = $hl['book_file_id'];
+                        $targetFormat = $hl['format'];
+                    }
+                } elseif ($noteId !== null) {
+                    $nt = $this->annotations->findNote($bookId, $noteId);
+                    if ($nt !== null && is_array($nt['position'])) {
+                        $initialTarget = ['type' => 'note', 'id' => $noteId, 'position' => $nt['position']];
+                        $targetFileId = $nt['book_file_id'];
+                        $targetFormat = $nt['format'];
+                    }
+                }
+            } catch (Throwable $e) {
+                error_log('[Mythos Reader] annotation target lookup failed: ' . $e->getMessage());
+            }
+        }
+
         $file = null;
-        $requestedFileId = $this->parseId($request->query('file'));
+        $requestedFileId = $this->parseId($request->query('file')) ?? $targetFileId;
         if ($requestedFileId !== null) {
             foreach ($files as $candidate) {
                 if ((int) $candidate['id'] === $requestedFileId) {
+                    $file = $candidate;
+                    break;
+                }
+            }
+        }
+        if ($file === null && $targetFormat !== null) {
+            foreach ($files as $candidate) {
+                if ((string) $candidate['format'] === $targetFormat) {
                     $file = $candidate;
                     break;
                 }
@@ -111,6 +159,20 @@ final class ReaderController
         $format = (string) $file['format'];
         $engine = self::engineForFormat($format);
         $progress = $this->reading->progressForBook($bookId)[$format] ?? null;
+
+        // If deep-link belongs to a different format than the explicitly chosen file, ignore its position
+        if ($initialTarget !== null && $targetFormat !== null && $targetFormat !== $format) {
+            $initialTarget = null;
+        }
+
+        $bookAnnotations = ['bookmarks' => [], 'highlights' => [], 'notes' => []];
+        if ($this->annotations !== null) {
+            try {
+                $bookAnnotations = $this->annotations->annotationsForBook($bookId, $format);
+            } catch (Throwable $e) {
+                error_log('[Mythos Reader] annotations lookup failed: ' . $e->getMessage());
+            }
+        }
 
         // Opening a book counts as "reading" (updates last opened + status) even before the first page turn.
         try {
@@ -136,6 +198,8 @@ final class ReaderController
             'format' => $format,
             'progress' => $progress,
             'preferences' => $this->reading->preferences(),
+            'annotations' => $bookAnnotations,
+            'initialTarget' => $initialTarget,
             'readableFiles' => $readableFiles,
             'extraScripts' => [],
         ], 'layouts/reader');

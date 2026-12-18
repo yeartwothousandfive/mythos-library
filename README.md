@@ -2,7 +2,7 @@
 
 A private, single-user, **6-digit PIN-protected** personal digital library designed for reading, organizing, searching, and annotating personal ebooks and comics across devices.
 
-## Current Status: Phase 4 — Organization, Collections, Sorting, Filtering & Search
+## Current Status: Phase 5 — Bookmarks, Notes, Highlights, Reading History & Personal Statistics
 
 ### Implemented in Phase 1 — Project Foundation
 - **Docker + PHP 8.3** deployment setup ready for Render (`Dockerfile`, `docker/entrypoint.sh`, `docker/apache.conf`, `docker/php.ini`).
@@ -35,8 +35,18 @@ A private, single-user, **6-digit PIN-protected** personal digital library desig
 - **Custom Collections** (`src/Controllers/OrganizationController.php`, `/collections`): Create, edit, and delete custom collections with 4-cover collage cards, add/remove books from collection pages or directly from Book Details & Edit Book, and filter the bookshelf by collection — deleting a collection always preserves your books.
 - **Authors, Series, Genres & Tags Hubs** (`/series`, `/authors`, `/genres`, `/tags`): Unified Browse hub with live category counts, dedicated Series detail views with completion progress bars and volume-ordered shelves, Author detail views with custom `sort_name` editing and translator role badges, Genre & Tag rename/cleanup tools, and clickable cross-links across Book Detail and Bookshelf views.
 
+### Implemented in Phase 5 — Bookmarks, Notes, Highlights, Reading History & Statistics
+- **In-Reader Bookmarks, Highlights & Notes** (`database/migrations/003_phase5_annotations_and_history.sql`, `src/Repositories/AnnotationRepository.php`, `src/Controllers/AnnotationController.php`, `public/assets/js/reader/`):
+  - **One-Tap Bookmarks & Notebook Sheet**: Quick bookmarking in the reader top bar, tabbed in-reader Notebook sheet (**Bookmarks / Highlights / Notes**) with live count badges, custom labels, location-anchored notes, and instant jump-to-location across EPUB/MOBI, CBZ, PDF, and TXT.
+  - **Visual Text-Selection Highlights**: Floating selection toolbar with 5 literary colors (**Amber, Sage, Sky, Rose, Violet**), Note attachment, and Copy — rendered directly inside EPUB/MOBI via `foliate-js` `Overlayer.highlight` and inside TXT via inline `<mark>` spans (plus manual passage quote saving for PDF/CBZ).
+  - **Deep-Linking & Markdown Export**: Book Details (`/books/{id}`) displays Reading Activity alongside Highlights, Notes, and Bookmarks with one-click deep links back to the exact passage in the reader (`?bookmark=`, `?highlight=`, `?note=`) and downloadable `.md` Markdown export (`/books/{id}/annotations/export`).
+- **Cross-Library Personal Notebook** (`/annotations`): Unified searchable stream of all highlights, notes, and bookmarks across your entire library with type pills, highlight color filters, book filter, multi-word search, inline editing, and deep links into the reader.
+- **Automatic Reading History & Personal Statistics** (`src/Repositories/StatsRepository.php`, `src/Controllers/StatsController.php`, `/stats`, `/history`):
+  - **Active Reading Session Tracking**: Reader tracks active reading seconds (pausing when hidden or idle >2 min) and progress deltas (`start% → end%`), flushing reliably via `sendBeacon` on exit or tab lock.
+  - **Personal Statistics Dashboard** (`/stats`): Total reading time (all-time, 7-day, 30-day), books finished (total/year/month), current & longest consecutive daily reading streaks, catalog & storage totals, average rating, CSP-safe inline SVG 30-day & 12-month activity charts, status/format/rating breakdowns, top genres & authors, most read books, and recently finished titles.
+  - **Reading History Timeline** (`/history`): Date-grouped chronological session log with per-book filtering, duration & progress deltas, one-tap resume, and session cleanup.
+
 ### Upcoming Phases
-- **Phase 5:** Bookmarks, notes, highlights, reading history, and personal statistics.
 - **Phase 6:** Render + TiDB Cloud + Cloudflare R2 production hardening, backup/restore verification, and final deployment docs.
 
 ## Documentation
