@@ -238,22 +238,25 @@ final class Config
 
     public function r2Endpoint(): string
     {
-        return rtrim(trim($this->get('R2_ENDPOINT', '')), '/');
+        return \Mythos\Storage\R2Storage::normalizeEndpoint(
+            $this->get('R2_ENDPOINT', ''),
+            $this->r2Bucket()
+        );
     }
 
     public function r2Bucket(): string
     {
-        return trim($this->get('R2_BUCKET', ''));
+        return trim($this->get('R2_BUCKET', ''), " \t\n\r\0\x0B\"'/");
     }
 
     public function r2AccessKeyId(): string
     {
-        return trim($this->get('R2_ACCESS_KEY_ID', ''));
+        return trim($this->get('R2_ACCESS_KEY_ID', ''), " \t\n\r\0\x0B\"'");
     }
 
     public function r2SecretAccessKey(): string
     {
-        return trim($this->get('R2_SECRET_ACCESS_KEY', ''));
+        return trim($this->get('R2_SECRET_ACCESS_KEY', ''), " \t\n\r\0\x0B\"'");
     }
 
     public function isR2Configured(): bool

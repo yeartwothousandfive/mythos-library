@@ -27,11 +27,69 @@ final class R2Storage implements StorageInterface
         string $accessKeyId,
         string $secretAccessKey
     ) {
-        $this->endpoint = rtrim(trim($endpoint), '/');
-        $this->bucket = trim($bucket);
-        $this->accessKeyId = trim($accessKeyId);
-        $this->secretAccessKey = trim($secretAccessKey);
+        $this->bucket = trim($bucket, " \t\n\r\0\x0B\"'/");
+        $this->endpoint = self::normalizeEndpoint($endpoint, $this->bucket);
+        $this->accessKeyId = trim($accessKeyId, " \t\n\r\0\x0B\"'");
+        $this->secretAccessKey = trim($secretAccessKey, " \t\n\r\0\x0B\"'");
         $this->hostHeader = self::extractHostHeader($this->endpoint);
+    }
+
+    /**
+     * Normalizes an R2/S3 endpoint URL into a clean path-style base origin.
+     * Automatically strips accidental trailing "/<bucket>" paths (e.g. copied from Cloudflare's
+     * Bucket Settings "S3 API" field) and virtual-hosted "<bucket>.<account>.r2.cloudflarestorage.com" prefixes.
+     */
+    public static function normalizeEndpoint(string $endpoint, string $bucket = ''): string
+    {
+        $clean = trim($endpoint, " \t\n\r\0\x0B\"'");
+        if ($clean === '') {
+            return '';
+        }
+
+        if (!preg_match('#^https?://#i', $clean)) {
+            $clean = 'https://' . ltrim($clean, '/');
+        }
+
+        $parts = parse_url($clean);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return rtrim($clean, '/');
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? 'https'));
+        $host = strtolower((string) $parts['host']);
+        $port = isset($parts['port']) ? (int) $parts['port'] : null;
+        $path = trim((string) ($parts['path'] ?? ''), '/');
+        $cleanBucket = trim($bucket, " \t\n\r\0\x0B\"'/");
+
+        $isR2Host = str_ends_with($host, '.r2.cloudflarestorage.com');
+
+        // Convert accidental virtual-hosted R2 URL (<bucket>.<account>.r2.cloudflarestorage.com) to account host
+        if ($isR2Host && $cleanBucket !== '') {
+            $bucketPrefix = strtolower($cleanBucket) . '.';
+            if (str_starts_with($host, $bucketPrefix)) {
+                $candidateHost = substr($host, strlen($bucketPrefix));
+                if (substr_count($candidateHost, '.') >= 2) {
+                    $host = $candidateHost;
+                }
+            }
+        }
+
+        // Strip bucket path from endpoint (Cloudflare Bucket Settings "S3 API" includes /<bucket>)
+        if ($path !== '') {
+            if (
+                $isR2Host
+                || ($cleanBucket !== '' && (strcasecmp($path, $cleanBucket) === 0 || str_starts_with(strtolower($path), strtolower($cleanBucket) . '/')))
+            ) {
+                $path = '';
+            }
+        }
+
+        $base = "{$scheme}://{$host}";
+        if ($port !== null && !(($scheme === 'https' && $port === 443) || ($scheme === 'http' && $port === 80))) {
+            $base .= ":{$port}";
+        }
+
+        return $path !== '' ? "{$base}/{$path}" : $base;
     }
 
     public function backendName(): string
@@ -67,8 +125,9 @@ final class R2Storage implements StorageInterface
 
         $timestamp = $now ?? time();
         $expiresSeconds = max(60, min(3600, $expiresSeconds));
+        // Sign only "host" for browser presigned PUTs so minor client Content-Type normalization
+        // (e.g. mobile browsers appending charset on text/plain) never causes 403 SignatureDoesNotMatch.
         $signedHeadersMap = [
-            'content-type' => $contentType,
             'host' => $this->hostHeader,
         ];
 
@@ -119,7 +178,7 @@ final class R2Storage implements StorageInterface
             return null;
         }
         if ($result['status'] < 200 || $result['status'] >= 300) {
-            throw new RuntimeException('R2 HEAD failed with HTTP status ' . $result['status']);
+            throw new RuntimeException(self::formatHttpError('R2 HEAD', $result['status'], $result['body']));
         }
 
         return [
@@ -146,7 +205,7 @@ final class R2Storage implements StorageInterface
         }
 
         if ($result['status'] !== 200 && $result['status'] !== 206) {
-            throw new RuntimeException('R2 range GET failed with HTTP status ' . $result['status']);
+            throw new RuntimeException(self::formatHttpError('R2 range GET', $result['status'], $result['body']));
         }
 
         return $result['body'];
@@ -161,7 +220,7 @@ final class R2Storage implements StorageInterface
             return null;
         }
         if ($result['status'] < 200 || $result['status'] >= 300) {
-            throw new RuntimeException('R2 GET failed with HTTP status ' . $result['status']);
+            throw new RuntimeException(self::formatHttpError('R2 GET', $result['status'], $result['body']));
         }
 
         return $result['body'];
@@ -193,7 +252,7 @@ final class R2Storage implements StorageInterface
         ]);
 
         if ($result['status'] < 200 || $result['status'] >= 300) {
-            throw new RuntimeException('R2 PUT failed with HTTP status ' . $result['status']);
+            throw new RuntimeException(self::formatHttpError('R2 PUT', $result['status'], $result['body']));
         }
     }
 
@@ -233,7 +292,7 @@ final class R2Storage implements StorageInterface
 
             $result = $this->signedRequest('GET', '', '', [], null, $query);
             if ($result['status'] < 200 || $result['status'] >= 300) {
-                throw new RuntimeException('R2 ListObjectsV2 failed with HTTP status ' . $result['status']);
+                throw new RuntimeException(self::formatHttpError('R2 ListObjectsV2', $result['status'], $result['body']));
             }
 
             $parsed = self::parseListObjectsV2Xml($result['body']);
@@ -548,6 +607,43 @@ final class R2Storage implements StorageInterface
             return "{$host}:{$port}";
         }
         return $host;
+    }
+
+    /**
+     * Safely parses an S3/R2 XML error body and formats a concise diagnostic message.
+     */
+    public static function formatHttpError(string $operation, int $status, string $body): string
+    {
+        $base = "{$operation} failed with HTTP status {$status}";
+        $trimmed = trim($body);
+        if ($trimmed === '' || !str_contains($trimmed, '<')) {
+            return $base;
+        }
+
+        $prevUseErrors = libxml_use_internal_errors(true);
+        try {
+            $doc = new \DOMDocument();
+            if (!$doc->loadXML($trimmed, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+                return $base;
+            }
+            $codeNode = $doc->getElementsByTagName('Code')->item(0);
+            $msgNode = $doc->getElementsByTagName('Message')->item(0);
+            $code = $codeNode !== null ? trim((string) $codeNode->textContent) : '';
+            $message = $msgNode !== null ? trim((string) $msgNode->textContent) : '';
+            if ($code !== '' && $message !== '' && strcasecmp($code, $message) !== 0) {
+                return "{$base} ({$code}: " . mb_substr($message, 0, 180, 'UTF-8') . ')';
+            }
+            if ($code !== '') {
+                return "{$base} ({$code})";
+            }
+            if ($message !== '') {
+                return "{$base} (" . mb_substr($message, 0, 180, 'UTF-8') . ')';
+            }
+            return $base;
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($prevUseErrors);
+        }
     }
 
     private function assertConfigured(): void

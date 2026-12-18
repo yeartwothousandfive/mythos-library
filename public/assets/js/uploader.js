@@ -215,11 +215,26 @@
                 if (xhr.status >= 200 && xhr.status < 300) {
                     resolve();
                 } else {
-                    reject(new Error('Storage upload rejected (HTTP ' + xhr.status + '). Check R2 CORS policy or network.'));
+                    let detail = '';
+                    try {
+                        const raw = xhr.responseText || '';
+                        const codeMatch = raw.match(/<Code>([^<]+)<\/Code>/i);
+                        const msgMatch = raw.match(/<Message>([^<]+)<\/Message>/i);
+                        const code = codeMatch ? codeMatch[1].trim() : '';
+                        const msg = msgMatch ? msgMatch[1].trim() : '';
+                        if (code && msg && code.toLowerCase() !== msg.toLowerCase()) {
+                            detail = ' (' + code + ': ' + msg.slice(0, 140) + ')';
+                        } else if (code) {
+                            detail = ' (' + code + ')';
+                        }
+                    } catch (_) {
+                        // Ignore parse errors
+                    }
+                    reject(new Error('Storage upload rejected (HTTP ' + xhr.status + ')' + detail + '. Check R2 credentials or run Storage Audit on /system.'));
                 }
             });
             xhr.addEventListener('error', () => {
-                reject(new Error('Network/CORS error uploading directly to storage. Check R2 CORS configuration.'));
+                reject(new Error('Upload blocked by R2 (CORS or R2 rejected the signed PUT). Verify R2 CORS, R2_ENDPOINT, and R2 credentials via /system Storage Audit.'));
             });
             xhr.addEventListener('abort', () => {
                 reject(new Error('Upload cancelled.'));

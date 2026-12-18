@@ -222,8 +222,31 @@ $putSigned = $r2->presignPut('books/2026/12/sample.epub', 'application/epub+zip'
 assertTrue(str_starts_with($putSigned['url'], 'https://acct123.r2.cloudflarestorage.com/mythos-private/books/2026/12/sample.epub?'), 'Presigned PUT uses path-style R2 URL');
 assertTrue(str_contains($putSigned['url'], 'X-Amz-Algorithm=AWS4-HMAC-SHA256'), 'Presigned PUT specifies AWS4-HMAC-SHA256');
 assertTrue(str_contains($putSigned['url'], rawurlencode('R2KEYID123/20231114/auto/s3/aws4_request')), 'Presigned PUT uses auto/s3/aws4_request scope');
-assertTrue(str_contains($putSigned['url'], 'X-Amz-SignedHeaders=content-type%3Bhost'), 'Presigned PUT signs content-type and host');
+assertTrue(str_contains($putSigned['url'], 'X-Amz-SignedHeaders=host'), 'Presigned PUT signs host cleanly for cross-browser compatibility');
 assertTrue(preg_match('/&X-Amz-Signature=[a-f0-9]{64}$/', $putSigned['url']) === 1, 'Presigned PUT ends with 64-hex SigV4 signature');
+
+// Endpoint normalization: strip bucket suffix or virtual-hosted bucket prefix
+$r2WithBucketPath = new R2Storage(
+    'https://acct123.r2.cloudflarestorage.com/mythos-private/',
+    'mythos-private',
+    'R2KEYID123',
+    'R2SECRET456'
+);
+$putFromBucketUrl = $r2WithBucketPath->presignPut('books/2026/12/sample.epub', 'application/epub+zip', 12345, 900, 1700000000);
+assertTrue($putFromBucketUrl['url'] === $putSigned['url'], 'R2Storage strips trailing /<bucket> from R2_ENDPOINT cleanly');
+
+assertTrue(
+    R2Storage::normalizeEndpoint('https://mythos-private.acct123.r2.cloudflarestorage.com', 'mythos-private') === 'https://acct123.r2.cloudflarestorage.com',
+    'R2Storage converts virtual-hosted R2 endpoint to path-style account endpoint'
+);
+assertTrue(
+    R2Storage::normalizeEndpoint('"acct123.r2.cloudflarestorage.com/mythos-private"', 'mythos-private') === 'https://acct123.r2.cloudflarestorage.com',
+    'R2Storage normalizes missing scheme, quotes, and bucket path on R2_ENDPOINT'
+);
+assertTrue(
+    R2Storage::formatHttpError('R2 PUT', 403, '<Error><Code>SignatureDoesNotMatch</Code><Message>Bad sig</Message></Error>') === 'R2 PUT failed with HTTP status 403 (SignatureDoesNotMatch: Bad sig)',
+    'R2Storage extracts S3 XML error code and message for diagnostics'
+);
 
 $getSigned = $r2->presignGet('books/2026/12/sample.epub', 300, 'My Book.epub', 1700000000);
 assertTrue(str_contains($getSigned, 'response-content-disposition='), 'Presigned GET includes Content-Disposition attachment filename');
