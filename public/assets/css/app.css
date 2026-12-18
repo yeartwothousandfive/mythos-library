@@ -1220,6 +1220,7 @@ code {
 }
 
 .status-select {
+    min-height: 38px;
     padding: 0.42rem 0.7rem;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-strong);
@@ -1227,6 +1228,43 @@ code {
     color: var(--text-primary);
     font-family: inherit;
     font-size: 0.86rem;
+}
+
+@media (max-width: 640px) {
+    .quick-controls-bar {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+        align-items: stretch;
+        gap: 0.45rem;
+        padding: 0.65rem;
+    }
+
+    .quick-controls-bar .status-quick-form,
+    .quick-controls-bar .inline-form {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .quick-controls-bar .status-select,
+    .quick-controls-bar .btn {
+        width: 100%;
+        min-width: 0;
+        min-height: 40px;
+        padding: 0.4rem 0.45rem;
+        font-size: 0.8rem;
+        white-space: nowrap;
+        gap: 0.3rem;
+    }
+
+    .quick-controls-bar .ml-auto {
+        margin-left: 0;
+    }
+
+    .quick-controls-bar .rating-display {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+        padding-top: 0.15rem;
+    }
 }
 
 .rating-display {

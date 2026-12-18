@@ -48,18 +48,25 @@ function buildReflowCss(prefs, themeName, colors) {
         ? `font-family: ${FONT_STACKS[prefs.fontFamily]} !important;`
         : '';
     const justify = prefs.justify ? 'justify' : 'start';
+    const scrolledPadding = prefs.flow === 'scrolled'
+        ? 'padding-top: 1.75rem !important; padding-bottom: 6rem !important;'
+        : '';
 
     return `
         @namespace epub "http://www.idpf.org/2007/ops";
         :root {
             color-scheme: ${themeName === 'dark' ? 'dark' : 'light'};
             --overlayer-highlight-opacity: ${themeName === 'dark' ? '0.34' : '0.36'};
+            overscroll-behavior-y: contain;
         }
         html, body {
             background: ${colors.bg} !important;
             color: ${colors.fg} !important;
             font-size: ${scale}% !important;
             ${fontOverride}
+        }
+        body {
+            ${scrolledPadding}
         }
         body, p, li, blockquote, dd, div {
             color: inherit !important;
@@ -128,6 +135,117 @@ export async function mount(ctx) {
     const highlightByCfi = new Map();
 
     const isFixed = () => Boolean(view.isFixedLayout || isComic);
+
+    /* ---------- Scrolled-mode seamless chapter transitions ---------- */
+    const scrollNavEl = document.getElementById('scroll-chapter-nav');
+    const scrollPrevBtn = document.getElementById('scroll-prev-chapter');
+    const scrollNextBtn = document.getElementById('scroll-next-chapter');
+    let chapterTransitioning = false;
+    let lastChapterSwitchAt = 0;
+    let atBottomSince = 0;
+    let atTopSince = 0;
+    let boundRendererForScroll = null;
+
+    function getAdjacentLinearSection(dir) {
+        const sections = book.sections || [];
+        for (let i = currentSectionIndex + dir; i >= 0 && i < sections.length; i += dir) {
+            if (sections[i]?.linear !== 'no') return i;
+        }
+        return -1;
+    }
+
+    function getScrollEdgeState() {
+        const renderer = view.renderer;
+        if (!renderer || isFixed() || currentPrefs.flow !== 'scrolled') {
+            return { active: false, atTop: false, atBottom: false, hasPrev: false, hasNext: false };
+        }
+        const start = Number(renderer.start) || 0;
+        const end = Number(renderer.end) || 0;
+        const viewSize = Number(renderer.viewSize) || 0;
+        const hasPrev = getAdjacentLinearSection(-1) >= 0;
+        const hasNext = getAdjacentLinearSection(1) >= 0;
+        const atTop = start <= 6;
+        const atBottom = viewSize > 0 && (viewSize - end) <= 44;
+        return { active: true, atTop, atBottom, hasPrev, hasNext };
+    }
+
+    function updateScrollNavBar(forceHide = false) {
+        if (!scrollNavEl) return;
+        if (forceHide || chapterTransitioning) {
+            scrollNavEl.hidden = true;
+            return;
+        }
+        const edge = getScrollEdgeState();
+        const now = Date.now();
+        if (edge.active && edge.atBottom) {
+            if (!atBottomSince) atBottomSince = now;
+        } else {
+            atBottomSince = 0;
+        }
+        if (edge.active && edge.atTop) {
+            if (!atTopSince) atTopSince = now;
+        } else {
+            atTopSince = 0;
+        }
+
+        if (!edge.active || !edge.atBottom || (!edge.hasNext && !edge.hasPrev)) {
+            scrollNavEl.hidden = true;
+            return;
+        }
+
+        if (scrollNextBtn) scrollNextBtn.hidden = !edge.hasNext;
+        if (scrollPrevBtn) scrollPrevBtn.hidden = !(edge.hasPrev && (edge.atTop || !edge.hasNext));
+        scrollNavEl.hidden = false;
+    }
+
+    async function goToChapterInScroll(dir) {
+        if (chapterTransitioning || Date.now() - lastChapterSwitchAt < 450) return;
+        const targetIdx = getAdjacentLinearSection(dir);
+        if (targetIdx < 0) return;
+        chapterTransitioning = true;
+        lastChapterSwitchAt = Date.now();
+        atBottomSince = 0;
+        atTopSince = 0;
+        updateScrollNavBar(true);
+        try {
+            if (view.renderer?.goTo) {
+                await view.renderer.goTo({
+                    index: targetIdx,
+                    anchor: dir > 0 ? () => 0 : () => 1,
+                });
+            } else if (dir > 0) {
+                await view.next();
+            } else {
+                await view.prev();
+            }
+        } catch (err) {
+            console.warn('Could not load adjacent chapter in scroll mode:', err);
+        } finally {
+            chapterTransitioning = false;
+            window.setTimeout(() => updateScrollNavBar(), 160);
+        }
+    }
+
+    const onScrollPrevClick = () => { goToChapterInScroll(-1); };
+    const onScrollNextClick = () => { goToChapterInScroll(1); };
+    scrollPrevBtn?.addEventListener('click', onScrollPrevClick);
+    scrollNextBtn?.addEventListener('click', onScrollNextClick);
+
+    const onRendererScroll = () => {
+        ctx.markActivity?.();
+        updateScrollNavBar();
+    };
+
+    function bindRendererScrollListener() {
+        if (boundRendererForScroll && boundRendererForScroll !== view.renderer) {
+            boundRendererForScroll.removeEventListener('scroll', onRendererScroll);
+            boundRendererForScroll = null;
+        }
+        if (view.renderer && boundRendererForScroll !== view.renderer) {
+            view.renderer.addEventListener('scroll', onRendererScroll, { passive: true });
+            boundRendererForScroll = view.renderer;
+        }
+    }
 
     function applyRendererAttributes() {
         const renderer = view.renderer;
@@ -230,6 +348,56 @@ export async function mount(ctx) {
             doc.addEventListener('selectionchange', scheduleInspect);
             doc.addEventListener('pointerup', scheduleInspect, { passive: true });
             doc.addEventListener('touchend', scheduleInspect, { passive: true });
+
+            // Scrolled mode: pull past bottom/top edge to advance/return chapters smoothly
+            let scrollTouchStartX = 0;
+            let scrollTouchStartY = 0;
+            let scrollTouchTime = 0;
+            let scrollTouchMulti = false;
+            let atBottomAtStart = false;
+            let atTopAtStart = false;
+
+            doc.addEventListener('touchstart', (event) => {
+                if (currentPrefs.flow !== 'scrolled') return;
+                scrollTouchMulti = event.touches.length > 1;
+                if (scrollTouchMulti || event.touches.length !== 1) return;
+                const edge = getScrollEdgeState();
+                scrollTouchStartX = event.touches[0].screenX;
+                scrollTouchStartY = event.touches[0].screenY;
+                scrollTouchTime = Date.now();
+                atBottomAtStart = edge.atBottom && edge.hasNext;
+                atTopAtStart = edge.atTop && edge.hasPrev;
+            }, { passive: true });
+
+            doc.addEventListener('touchend', (event) => {
+                if (currentPrefs.flow !== 'scrolled' || scrollTouchMulti || event.changedTouches.length !== 1) return;
+                if ((window.visualViewport?.scale ?? 1) > 1.05) return;
+                const sel = doc.getSelection?.();
+                if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+
+                const dx = event.changedTouches[0].screenX - scrollTouchStartX;
+                const dy = event.changedTouches[0].screenY - scrollTouchStartY;
+                const dt = Date.now() - scrollTouchTime;
+                if (dt > 900 || Math.abs(dy) < 54 || Math.abs(dy) <= Math.abs(dx) * 1.35) return;
+
+                const edge = getScrollEdgeState();
+                if (dy < 0 && atBottomAtStart && edge.atBottom && edge.hasNext) {
+                    goToChapterInScroll(1);
+                } else if (dy > 0 && atTopAtStart && edge.atTop && edge.hasPrev) {
+                    goToChapterInScroll(-1);
+                }
+            }, { passive: true });
+
+            doc.addEventListener('wheel', (event) => {
+                if (currentPrefs.flow !== 'scrolled') return;
+                const edge = getScrollEdgeState();
+                const now = Date.now();
+                if (event.deltaY > 18 && edge.atBottom && edge.hasNext && atBottomSince > 0 && (now - atBottomSince) >= 350) {
+                    goToChapterInScroll(1);
+                } else if (event.deltaY < -18 && edge.atTop && edge.hasPrev && atTopSince > 0 && (now - atTopSince) >= 350) {
+                    goToChapterInScroll(-1);
+                }
+            }, { passive: true });
         }
 
         doc.addEventListener('click', (event) => {
@@ -317,6 +485,36 @@ export async function mount(ctx) {
     };
     ctx.stage.addEventListener('click', onStageClick);
 
+    // Scrolled mode swipe fallback for empty area below short chapters
+    let stageTouchStartX = 0;
+    let stageTouchStartY = 0;
+    let stageTouchTime = 0;
+    let stageAtBottom = false;
+    let stageAtTop = false;
+    const onStageTouchStart = (event) => {
+        if (isFixed() || currentPrefs.flow !== 'scrolled' || event.touches.length !== 1) return;
+        const edge = getScrollEdgeState();
+        stageTouchStartX = event.touches[0].screenX;
+        stageTouchStartY = event.touches[0].screenY;
+        stageTouchTime = Date.now();
+        stageAtBottom = edge.atBottom && edge.hasNext;
+        stageAtTop = edge.atTop && edge.hasPrev;
+    };
+    const onStageTouchEnd = (event) => {
+        if (isFixed() || currentPrefs.flow !== 'scrolled' || event.changedTouches.length !== 1) return;
+        const dx = event.changedTouches[0].screenX - stageTouchStartX;
+        const dy = event.changedTouches[0].screenY - stageTouchStartY;
+        if (Date.now() - stageTouchTime > 900 || Math.abs(dy) < 54 || Math.abs(dy) <= Math.abs(dx) * 1.35) return;
+        const edge = getScrollEdgeState();
+        if (dy < 0 && stageAtBottom && edge.atBottom && edge.hasNext) {
+            goToChapterInScroll(1);
+        } else if (dy > 0 && stageAtTop && edge.atTop && edge.hasPrev) {
+            goToChapterInScroll(-1);
+        }
+    };
+    ctx.stage.addEventListener('touchstart', onStageTouchStart, { passive: true });
+    ctx.stage.addEventListener('touchend', onStageTouchEnd, { passive: true });
+
     /* ---------- Highlight rendering via foliate-js Overlayer ---------- */
 
     function syncHighlightMap(list) {
@@ -373,6 +571,7 @@ export async function mount(ctx) {
             attachDocumentInteractions(detail.doc, detail.index ?? currentSectionIndex);
             if (!isFixed()) {
                 view.renderer?.setStyles?.(buildReflowCss(currentPrefs, currentThemeName, currentColors));
+                window.setTimeout(() => updateScrollNavBar(), 160);
             }
         }
     };
@@ -422,6 +621,7 @@ export async function mount(ctx) {
             chapter: chapterLabel || undefined,
             tocKey: detail.tocItem?.href ?? null,
         });
+        updateScrollNavBar();
     };
 
     view.addEventListener('load', onLoad);
@@ -440,6 +640,7 @@ export async function mount(ctx) {
 
     ctx.setLoading('2/4 Preparing renderer\u2026');
     await view.open(book);
+    bindRendererScrollListener();
 
     ctx.setLoading('3/4 Applying layout\u2026');
     const fixedLayout = isFixed();
@@ -504,6 +705,7 @@ export async function mount(ctx) {
         book.dir = currentPrefs.mangaMode ? 'rtl' : 'ltr';
         view.close();
         await view.open(book);
+        bindRendererScrollListener();
         applyRendererAttributes();
         if (slider) slider.dir = book.dir === 'rtl' ? 'rtl' : 'ltr';
         await view.goTo(resumeIndex);
@@ -556,11 +758,21 @@ export async function mount(ctx) {
                 return;
             }
             applyRendererAttributes();
+            window.setTimeout(() => updateScrollNavBar(), 120);
         },
         destroy: () => {
             window.clearTimeout(selTimer);
             window.removeEventListener('resize', onResize);
             ctx.stage.removeEventListener('click', onStageClick);
+            ctx.stage.removeEventListener('touchstart', onStageTouchStart);
+            ctx.stage.removeEventListener('touchend', onStageTouchEnd);
+            if (boundRendererForScroll) {
+                boundRendererForScroll.removeEventListener('scroll', onRendererScroll);
+                boundRendererForScroll = null;
+            }
+            scrollPrevBtn?.removeEventListener('click', onScrollPrevClick);
+            scrollNextBtn?.removeEventListener('click', onScrollNextClick);
+            if (scrollNavEl) scrollNavEl.hidden = true;
             view.removeEventListener('load', onLoad);
             view.removeEventListener('relocate', onRelocate);
             view.removeEventListener('create-overlay', onCreateOverlay);

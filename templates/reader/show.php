@@ -62,6 +62,16 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_
     <!-- Reading surface -->
     <main class="reader-stage" id="reader-stage" aria-label="Book content"></main>
 
+    <!-- Scrolled-mode chapter boundary navigation (EPUB/MOBI) -->
+    <div class="scroll-chapter-nav" id="scroll-chapter-nav" hidden>
+        <button type="button" class="scroll-chapter-btn" id="scroll-prev-chapter" hidden>
+            &larr; Prev Chapter
+        </button>
+        <button type="button" class="scroll-chapter-btn scroll-chapter-btn-primary" id="scroll-next-chapter" hidden>
+            Next Chapter &rarr;
+        </button>
+    </div>
+
     <!-- Floating text selection highlight popover (EPUB/MOBI & TXT) -->
     <div class="sel-bar" id="selection-bar" role="toolbar" aria-label="Highlight selected text" hidden>
         <div class="sel-colors" role="group" aria-label="Highlight color">

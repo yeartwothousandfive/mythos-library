@@ -280,6 +280,62 @@ html.reader-html,
     opacity: 0.85;
 }
 
+/* Scrolled-mode chapter boundary pill */
+.scroll-chapter-nav {
+    position: absolute;
+    left: 50%;
+    bottom: calc(1.7rem + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: calc(100vw - 1.5rem);
+    transition: bottom 0.22s ease, opacity 0.2s ease;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.reader:not(.chrome-hidden) .scroll-chapter-nav {
+    bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.scroll-chapter-nav[hidden] {
+    display: none;
+}
+
+.scroll-chapter-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 42px;
+    padding: 0 1.05rem;
+    border-radius: 999px;
+    border: 1px solid var(--r-border);
+    background: var(--r-sheet);
+    color: var(--r-fg);
+    font-size: 0.88rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+    transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.scroll-chapter-btn[hidden] {
+    display: none;
+}
+
+.scroll-chapter-btn:active {
+    transform: scale(0.97);
+}
+
+.scroll-chapter-btn-primary {
+    background: var(--r-accent);
+    border-color: transparent;
+    color: var(--r-accent-contrast);
+}
+
 /* ---------- Loading & error ---------- */
 .reader-status {
     position: absolute;
