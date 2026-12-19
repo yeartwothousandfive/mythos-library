@@ -101,8 +101,11 @@ final class Config
 
     public function autoMigrate(): bool
     {
-        $val = strtolower(trim($this->get('AUTO_MIGRATE', 'false')));
-        return in_array($val, ['1', 'true', 'yes', 'on'], true);
+        $raw = trim($this->get('AUTO_MIGRATE', ''));
+        if ($raw === '') {
+            return $this->isProduction();
+        }
+        return in_array(strtolower($raw), ['1', 'true', 'yes', 'on'], true);
     }
 
     public function forceHttps(): bool
@@ -156,7 +159,7 @@ final class Config
 
     /**
      * Trusted reverse-proxy IPs/CIDRs allowed to supply X-Forwarded-* headers.
-     * Defaults to RFC 1918 + loopback (covers Render, Docker, and local reverse proxies)
+     * Defaults to RFC 1918 + RFC 6598 CGNAT (Render/cloud load balancers) + loopback
      * while preventing direct public-internet clients from spoofing forwarded headers.
      *
      * @return list<string>
@@ -165,7 +168,7 @@ final class Config
     {
         $raw = trim($this->get('TRUSTED_PROXIES', ''));
         if ($raw === '') {
-            return ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+            return ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
         }
         if (strtolower($raw) === 'none') {
             return [];

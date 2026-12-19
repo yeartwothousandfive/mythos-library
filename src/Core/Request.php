@@ -75,7 +75,7 @@ final class Request
         }
 
         $remoteAddr = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
-        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
         $fromTrustedProxy = self::isTrustedProxy($remoteAddr, $proxies);
 
         $isHttps = (
@@ -106,7 +106,7 @@ final class Request
         $remoteAddr = trim($remoteAddr) !== '' ? trim($remoteAddr) : '127.0.0.1';
         $validRemote = filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '127.0.0.1';
 
-        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
         if (!self::isTrustedProxy($validRemote, $proxies)) {
             return $validRemote;
         }
