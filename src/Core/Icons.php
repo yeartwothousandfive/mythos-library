@@ -71,4 +71,32 @@ final class Icons
             . 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
             . 'aria-hidden="true" focusable="false">' . $paths . '</svg>';
     }
+
+    /**
+     * Inline SVG Mythos Library emblem (Mystic Teal pointed arch + Golden Ember star + open book).
+     * Uses direct color fills (no <defs> IDs) so multiple instances on one page never collide
+     * even when one copy lives inside a hidden container like #privacy-curtain.
+     */
+    public static function brandMark(string $class = 'brand-emblem'): string
+    {
+        $cls = htmlspecialchars($class, ENT_QUOTES, 'UTF-8');
+
+        return '<svg class="' . $cls . '" viewBox="0 0 120 120" width="48" height="48" '
+            . 'fill="none" aria-hidden="true" focusable="false">'
+            . '<g fill="#2D505B">'
+            . '<path d="M58.8 14 C52 24 35 28 34 48 L34 74 L40 73 L40 48 C41 34 53 30 58.8 22 Z"/>'
+            . '<path d="M61.2 14 C68 24 85 28 86 48 L86 74 L80 73 L80 48 C79 34 67 30 61.2 22 Z"/>'
+            . '</g>'
+            . '<g fill="#25424B">'
+            . '<path d="M42.5 40 C45 36 47.5 34.5 48.5 34 L48.5 43 C46.5 43.2 44.5 44 42.5 45 Z"/>'
+            . '<path d="M42.5 47.5 C44.5 46.5 46.5 45.8 48.5 45.5 L48.5 72 L42.5 73 Z"/>'
+            . '<path d="M77.5 40 C75 36 72.5 34.5 71.5 34 L71.5 43 C73.5 43.2 75.5 44 77.5 45 Z"/>'
+            . '<path d="M77.5 47.5 C75.5 46.5 73.5 45.8 71.5 45.5 L71.5 72 L77.5 73 Z"/>'
+            . '</g>'
+            . '<path fill="#E3B374" d="M60 25 C60.7 39 61.8 46.2 71.5 47.5 C61.8 48.8 60.7 54 60 85 C59.3 54 58.2 48.8 48.5 47.5 C58.2 46.2 59.3 39 60 25 Z"/>'
+            . '<path fill="#D8A164" d="M60 90 C52 78 39 73 25 73 L21.5 81 C37 79.5 51 84.5 60 96 C69 84.5 83 79.5 98.5 81 L95 73 C81 73 68 78 60 90 Z"/>'
+            . '<path fill="#9F5437" d="M60 98.5 C49 87 35 82.5 18 85.5 L14 93.5 C32 88.5 48 91.5 60 102 C72 91.5 88 88.5 106 93.5 L102 85.5 C85 82.5 71 87 60 98.5 Z"/>'
+            . '<path fill="#6D3622" d="M60 103.5 C48 94 33 91.5 19.5 96.5 L24 99.5 C36 96.5 49 98.5 60 107.5 C71 98.5 84 96.5 96 99.5 L100.5 96.5 C87 91.5 72 94 60 103.5 Z"/>'
+            . '</svg>';
+    }
 }

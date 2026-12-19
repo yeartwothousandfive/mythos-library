@@ -89,13 +89,14 @@
 
 .search-input {
     width: 100%;
-    padding: 0.62rem 2.25rem 0.62rem 2.35rem;
-    border-radius: var(--radius-sm);
+    padding: 0.64rem 2.25rem 0.64rem 2.4rem;
+    border-radius: var(--radius-pill);
     border: 1px solid var(--border-strong);
     background: var(--bg-surface);
     color: var(--text-primary);
     font-family: inherit;
     font-size: 0.93rem;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .search-input:focus {
@@ -131,13 +132,13 @@
 }
 
 .shelf-select {
-    padding: 0.56rem 0.75rem;
-    border-radius: var(--radius-sm);
+    padding: 0.56rem 0.9rem;
+    border-radius: var(--radius-pill);
     border: 1px solid var(--border-strong);
     background: var(--bg-surface);
     color: var(--text-primary);
     font-family: inherit;
-    font-size: 0.88rem;
+    font-size: 0.87rem;
     max-width: 100%;
 }
 
@@ -518,21 +519,23 @@
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    padding: 0.5rem 0.9rem;
-    border-radius: var(--radius-sm);
+    padding: 0.48rem 0.95rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
     color: var(--text-secondary);
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     font-weight: 600;
-    transition: background-color 0.14s ease, color 0.14s ease;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .org-tab:hover {
-    background: var(--bg-surface-elevated);
+    background: var(--teal-soft);
     color: var(--text-primary);
 }
 
 .org-tab.is-active {
-    background: var(--bg-surface-elevated);
+    background: var(--bg-surface-teal);
+    border-color: var(--border-accent);
     color: var(--accent);
 }
 
@@ -607,12 +610,14 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    transition: border-color 0.15s ease, transform 0.15s ease;
+    box-shadow: var(--surface-sheen);
+    transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 
 .org-card:hover {
-    border-color: var(--border-strong);
-    transform: translateY(-2px);
+    border-color: var(--border-accent);
+    transform: translateY(-3px);
+    box-shadow: var(--shadow-card);
 }
 
 .org-card-link {
@@ -775,11 +780,13 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    transition: border-color 0.14s ease;
+    box-shadow: var(--surface-sheen);
+    transition: border-color 0.16s ease, transform 0.16s ease;
 }
 
 .taxonomy-card:hover {
-    border-color: var(--border-strong);
+    border-color: var(--border-accent);
+    transform: translateY(-2px);
 }
 
 .taxonomy-card-main {
@@ -804,8 +811,8 @@
     height: 42px;
     border-radius: 50%;
     flex-shrink: 0;
-    background: var(--bg-surface-elevated);
-    border: 1px solid var(--border-strong);
+    background: var(--bg-surface-teal);
+    border: 1px solid var(--border-accent);
     color: var(--accent);
     font-family: var(--font-serif);
     font-weight: 700;

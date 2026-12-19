@@ -1,82 +1,131 @@
-/* Mythos Library — Theme Tokens (Dark default, Optional Light) */
+/* Mythos Library — Design Toolkit Theme Tokens
+ * Palette: Golden Ember (#D8A164), Ancient Copper (#9F5437), Mystic Teal (#25424B),
+ *          Void Night (#141E25), Stone Gray (#6B7280), Parchment (#E5D5B8)
+ * Default: Void Night Dark | Companion: Warm Parchment & Mystic Teal Light
+ */
+
+:root {
+    /* Core Brand Toolkit Swatches */
+    --brand-ember: #d8a164;
+    --brand-ember-bright: #e7bc86;
+    --brand-copper: #9f5437;
+    --brand-copper-deep: #783c25;
+    --brand-teal: #25424b;
+    --brand-teal-bright: #345c68;
+    --brand-void: #141e25;
+    --brand-void-deep: #0b1116;
+    --brand-stone: #6b7280;
+    --brand-parchment: #e5d5b8;
+
+    /* Shape & Typography */
+    --radius-sm: 10px;
+    --radius-md: 14px;
+    --radius-lg: 20px;
+    --radius-pill: 9999px;
+
+    --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, "Times New Roman", serif;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
 
 :root,
 [data-theme="dark"] {
-    --bg-canvas: #0e1014;
-    --bg-surface: #161921;
-    --bg-surface-elevated: #1e222d;
-    --bg-input: #12151c;
-    --border-subtle: #282d3a;
-    --border-strong: #3a4154;
+    --bg-canvas: #0d1419;
+    --bg-surface: #141e25;
+    --bg-surface-elevated: #1b2932;
+    --bg-surface-teal: #1d343c;
+    --bg-input: #0f171d;
 
-    --text-primary: #eeeae1;
-    --text-secondary: #b0b6c4;
-    --text-muted: #969eb0;
+    --border-subtle: #233540;
+    --border-strong: #2f4b56;
+    --border-accent: rgba(216, 161, 100, 0.44);
+    --hairline-accent: linear-gradient(90deg, transparent, rgba(216, 161, 100, 0.48), transparent);
+    --hairline-rule: linear-gradient(90deg, rgba(216, 161, 100, 0.46), rgba(159, 84, 55, 0.22) 65%, transparent);
 
-    --accent: #c8a26a;
-    --accent-hover: #d8b580;
-    --accent-contrast: #12100d;
+    --text-primary: #eee3ce;
+    --text-highlight: #e5d5b8;
+    --text-secondary: #b5c0c8;
+    --text-muted: #8a95a1;
 
-    --danger-bg: rgba(199, 75, 75, 0.14);
-    --danger-border: rgba(224, 96, 96, 0.45);
-    --danger-text: #f3a6a6;
-    --danger-solid: #c54848;
-    --danger-solid-hover: #d85757;
+    --accent: #d8a164;
+    --accent-hover: #e4b47b;
+    --accent-active: #9f5437;
+    --accent-contrast: #0e161b;
+    --accent-soft: rgba(216, 161, 100, 0.13);
+    --copper-soft: rgba(159, 84, 55, 0.22);
+    --teal-soft: rgba(37, 66, 75, 0.42);
 
-    --success-bg: rgba(74, 168, 114, 0.14);
-    --success-border: rgba(94, 188, 134, 0.42);
-    --success-text: #9de0b8;
+    --danger-bg: rgba(186, 68, 62, 0.16);
+    --danger-border: rgba(214, 92, 84, 0.48);
+    --danger-text: #f5b0a8;
+    --danger-solid: #b9443e;
+    --danger-solid-hover: #ce524b;
 
-    --warning-bg: rgba(208, 155, 62, 0.14);
-    --warning-border: rgba(216, 168, 82, 0.45);
-    --warning-text: #f0cf92;
+    --success-bg: rgba(56, 138, 102, 0.16);
+    --success-border: rgba(86, 178, 136, 0.44);
+    --success-text: #9ee0c0;
 
-    --info-bg: rgba(108, 146, 204, 0.14);
-    --info-border: rgba(124, 162, 222, 0.4);
-    --info-text: #bdd2f5;
+    --warning-bg: rgba(216, 161, 100, 0.15);
+    --warning-border: rgba(216, 161, 100, 0.46);
+    --warning-text: #f0cfa0;
 
-    --shadow-card: 0 20px 50px rgba(0, 0, 0, 0.45);
-    --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 18px;
+    --info-bg: rgba(37, 66, 75, 0.46);
+    --info-border: rgba(74, 126, 142, 0.5);
+    --info-text: #bfe0ea;
 
-    --font-serif: Georgia, "Palatino Linotype", "Book Antiqua", serif;
-    --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --shadow-card: 0 22px 52px rgba(4, 9, 13, 0.55);
+    --shadow-elevated: 0 12px 32px rgba(4, 9, 13, 0.45);
+    --glow-ember: 0 6px 22px rgba(216, 161, 100, 0.22);
+    --surface-sheen: inset 0 1px 0 rgba(229, 213, 184, 0.06);
+    --backdrop-aura: radial-gradient(900px 440px at 50% -10%, rgba(37, 66, 75, 0.34), transparent 70%);
 }
 
 [data-theme="light"] {
-    --bg-canvas: #f5f2eb;
-    --bg-surface: #ffffff;
-    --bg-surface-elevated: #f9f7f2;
-    --bg-input: #f2eee5;
-    --border-subtle: #e2dcd0;
-    --border-strong: #c9c0b0;
+    --bg-canvas: #f4ede0;
+    --bg-surface: #fbf7f0;
+    --bg-surface-elevated: #efe5d3;
+    --bg-surface-teal: #e2ecee;
+    --bg-input: #f6efe3;
 
-    --text-primary: #1c1b18;
-    --text-secondary: #4e4a42;
-    --text-muted: #5f5a50;
+    --border-subtle: #dfd2bc;
+    --border-strong: #c4b294;
+    --border-accent: rgba(159, 84, 55, 0.42);
+    --hairline-accent: linear-gradient(90deg, transparent, rgba(159, 84, 55, 0.45), transparent);
+    --hairline-rule: linear-gradient(90deg, rgba(159, 84, 55, 0.42), rgba(37, 66, 75, 0.18) 65%, transparent);
 
-    --accent: #8f6834;
-    --accent-hover: #755326;
-    --accent-contrast: #ffffff;
+    --text-primary: #141e25;
+    --text-highlight: #25424b;
+    --text-secondary: #3c4b54;
+    --text-muted: #5a656e;
 
-    --danger-bg: #fdf1f1;
-    --danger-border: #e5b3b3;
-    --danger-text: #962828;
-    --danger-solid: #b73838;
-    --danger-solid-hover: #9f2d2d;
+    --accent: #9f5437;
+    --accent-hover: #834229;
+    --accent-active: #25424b;
+    --accent-contrast: #fbf7f0;
+    --accent-soft: rgba(159, 84, 55, 0.1);
+    --copper-soft: rgba(159, 84, 55, 0.14);
+    --teal-soft: rgba(37, 66, 75, 0.1);
 
-    --success-bg: #eef8f2;
-    --success-border: #b4dfc4;
-    --success-text: #1f6b3e;
+    --danger-bg: #fdf1f0;
+    --danger-border: #e2b0aa;
+    --danger-text: #8f2622;
+    --danger-solid: #b23833;
+    --danger-solid-hover: #962c28;
 
-    --warning-bg: #fcf6e8;
-    --warning-border: #e4cb96;
-    --warning-text: #7a5612;
+    --success-bg: #ecf7f1;
+    --success-border: #b0dcc4;
+    --success-text: #1c6540;
 
-    --info-bg: #eef4fc;
-    --info-border: #bfd4f2;
-    --info-text: #274c7c;
+    --warning-bg: #fcf4e4;
+    --warning-border: #e0c188;
+    --warning-text: #794e14;
 
-    --shadow-card: 0 16px 40px rgba(28, 27, 24, 0.08);
+    --info-bg: #e8f1f4;
+    --info-border: #b2ced7;
+    --info-text: #25424b;
+
+    --shadow-card: 0 18px 42px rgba(20, 30, 37, 0.09);
+    --shadow-elevated: 0 10px 26px rgba(20, 30, 37, 0.08);
+    --glow-ember: 0 6px 18px rgba(159, 84, 55, 0.22);
+    --surface-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    --backdrop-aura: radial-gradient(900px 440px at 50% -10%, rgba(216, 161, 100, 0.2), transparent 70%);
 }

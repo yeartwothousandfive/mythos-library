@@ -39,9 +39,9 @@ export const annotations = {
 };
 
 export const THEMES = {
-    dark: { bg: '#121316', fg: '#d9d5cb', link: '#8fb7e8', bar: '#121316' },
-    light: { bg: '#fbfaf7', fg: '#1f1d19', link: '#1a5fb4', bar: '#fbfaf7' },
-    sepia: { bg: '#f3e9d2', fg: '#3d3022', link: '#7a4a14', bar: '#f3e9d2' },
+    dark: { bg: '#10181e', fg: '#e5d5b8', link: '#d8a164', bar: '#141e25' },
+    light: { bg: '#fbf7f0', fg: '#141e25', link: '#25424b', bar: '#fbf7f0' },
+    sepia: { bg: '#f2e7cf', fg: '#34281d', link: '#9f5437', bar: '#f2e7cf' },
 };
 
 /** Mutable handle to the mounted reader engine controller. */

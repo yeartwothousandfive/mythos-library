@@ -1,43 +1,43 @@
 /* Mythos Library — Built-in reader (Phase 3) */
 
-/* ---------- Reader themes ---------- */
+/* ---------- Reader themes (Mythos Toolkit Harmonized) ---------- */
 .reader {
-    --r-bg: #121316;
-    --r-fg: #d9d5cb;
-    --r-muted: #a1a6b3;
-    --r-bar: rgba(18, 19, 22, 0.94);
-    --r-border: rgba(255, 255, 255, 0.12);
-    --r-accent: #c8a26a;
-    --r-accent-contrast: #14110c;
-    --r-sheet: #1b1d23;
-    --r-control: #272a33;
-    --r-scrim: rgba(0, 0, 0, 0.6);
+    --r-bg: #10181e;
+    --r-fg: #e5d5b8;
+    --r-muted: #93a1ac;
+    --r-bar: rgba(20, 30, 37, 0.94);
+    --r-border: rgba(47, 75, 86, 0.55);
+    --r-accent: #d8a164;
+    --r-accent-contrast: #0e161b;
+    --r-sheet: #141e25;
+    --r-control: #1f323c;
+    --r-scrim: rgba(6, 11, 15, 0.65);
 }
 
 .reader[data-reader-theme="light"] {
-    --r-bg: #fbfaf7;
-    --r-fg: #1f1d19;
-    --r-muted: #5c584e;
-    --r-bar: rgba(251, 250, 247, 0.95);
-    --r-border: rgba(0, 0, 0, 0.12);
-    --r-accent: #8f6834;
-    --r-accent-contrast: #ffffff;
-    --r-sheet: #ffffff;
-    --r-control: #efebe2;
-    --r-scrim: rgba(0, 0, 0, 0.4);
+    --r-bg: #fbf7f0;
+    --r-fg: #141e25;
+    --r-muted: #5a656e;
+    --r-bar: rgba(251, 247, 240, 0.95);
+    --r-border: rgba(37, 66, 75, 0.16);
+    --r-accent: #9f5437;
+    --r-accent-contrast: #fbf7f0;
+    --r-sheet: #fbf7f0;
+    --r-control: #efe5d3;
+    --r-scrim: rgba(20, 30, 37, 0.42);
 }
 
 .reader[data-reader-theme="sepia"] {
-    --r-bg: #f3e9d2;
-    --r-fg: #3d3022;
-    --r-muted: #635440;
-    --r-bar: rgba(243, 233, 210, 0.96);
-    --r-border: rgba(61, 48, 34, 0.16);
-    --r-accent: #8a5a22;
-    --r-accent-contrast: #ffffff;
-    --r-sheet: #f9f1de;
-    --r-control: #eadcbd;
-    --r-scrim: rgba(40, 28, 14, 0.45);
+    --r-bg: #f2e7cf;
+    --r-fg: #34281d;
+    --r-muted: #625240;
+    --r-bar: rgba(242, 231, 207, 0.96);
+    --r-border: rgba(159, 84, 55, 0.22);
+    --r-accent: #9f5437;
+    --r-accent-contrast: #fbf7f0;
+    --r-sheet: #f8efdc;
+    --r-control: #e8d8b7;
+    --r-scrim: rgba(32, 22, 12, 0.45);
 }
 
 /* ---------- Page frame ---------- */
@@ -53,7 +53,7 @@ html.reader-html,
     padding: 0;
     height: 100%;
     overflow: hidden;
-    background: #121316;
+    background: #10181e;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -webkit-text-size-adjust: 100%;
@@ -1049,7 +1049,7 @@ html.reader-html,
 }
 
 @keyframes txt-pulse-bg {
-    0% { background: rgba(200, 162, 106, 0.28); }
+    0% { background: rgba(216, 161, 100, 0.3); }
     100% { background: transparent; }
 }
 
@@ -1400,8 +1400,9 @@ html.reader-html,
     position: fixed;
     inset: 0;
     z-index: 9999;
-    background: #0e1014;
-    color: #eeeae1;
+    background: #0d1419;
+    background-image: radial-gradient(800px 400px at 50% 0%, rgba(37, 66, 75, 0.36), transparent 70%);
+    color: #eee3ce;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1414,30 +1415,37 @@ html.reader-html,
 }
 
 .privacy-curtain .brand-monogram {
-    width: 52px;
-    height: 52px;
-    margin: 0 auto 0.5rem;
-    border-radius: 14px;
-    border: 1px solid #3a4154;
-    background: #161921;
-    color: #c8a26a;
-    font-family: var(--font-serif);
-    font-size: 1.65rem;
-    font-weight: 700;
+    width: 68px;
+    height: 68px;
+    margin: 0 auto 0.85rem;
+    padding: 7px;
+    border-radius: 18px;
+    border: 1px solid rgba(216, 161, 100, 0.38);
+    background: linear-gradient(160deg, #192832 0%, #0d141a 100%);
+    box-shadow: 0 10px 28px rgba(4, 9, 13, 0.5);
+    color: #d8a164;
     display: flex;
     align-items: center;
     justify-content: center;
 }
 
+.privacy-curtain .brand-emblem {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
 .privacy-curtain-title {
-    margin: 0.25rem 0;
+    margin: 0.35rem 0 0.2rem;
     font-family: var(--font-serif);
-    font-size: 1.4rem;
+    font-size: 1.45rem;
+    letter-spacing: 0.04em;
+    color: #e5d5b8;
 }
 
 .privacy-curtain-sub {
     margin: 0;
-    color: #a2a8b7;
+    color: #b5c0c8;
     font-size: 0.94rem;
 }
 

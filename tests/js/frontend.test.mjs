@@ -144,3 +144,18 @@ test('All PHP templates maintain strict CSP & zero inline event handlers (on*=)'
         assert.equal(/\son[a-z]+\s*=/i.test(stripped), false, `${file} contains inline on*= handler`);
     }
 });
+
+test('Mythos design toolkit palette tokens, SVG brand mark & PWA manifest stay consistent and CSP-safe', () => {
+    const themeCss = fs.readFileSync(path.join(ROOT, 'public/assets/css/theme.css'), 'utf8').toLowerCase();
+    for (const hex of ['#d8a164', '#9f5437', '#25424b', '#141e25', '#6b7280', '#e5d5b8']) {
+        assert.equal(themeCss.includes(hex), true, `theme.css should include toolkit color ${hex}`);
+    }
+
+    const iconsPhp = fs.readFileSync(path.join(ROOT, 'src/Core/Icons.php'), 'utf8');
+    assert.equal(iconsPhp.includes('function brandMark('), true, 'Icons::brandMark() should exist');
+    assert.equal(iconsPhp.includes('url(#'), false, 'Inline SVG brandMark must avoid url(#id) defs collisions');
+    assert.equal(fs.existsSync(path.join(ROOT, 'public/icons/mythos-mark.svg')), true, 'SVG brand mark favicon exists');
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/manifest.webmanifest'), 'utf8'));
+    assert.equal(manifest.theme_color, '#141e25');
+});

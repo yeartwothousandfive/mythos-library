@@ -1,7 +1,15 @@
+<?php
+
+use Mythos\Core\Icons;
+
+?>
 <section class="lock-card" aria-labelledby="lock-heading">
     <div class="lock-header">
-        <div class="brand-monogram" aria-hidden="true">M</div>
-        <h1 id="lock-heading" class="lock-title">Mythos Library</h1>
+        <div class="brand-monogram" aria-hidden="true"><?= Icons::brandMark() ?></div>
+        <h1 id="lock-heading" class="brand-wordmark">
+            <span class="brand-wordmark-title">Mythos</span>
+            <span class="brand-wordmark-sub">Library</span>
+        </h1>
         <p class="lock-subtitle">Private personal archive. Enter your 6-digit PIN to unlock.</p>
     </div>
 

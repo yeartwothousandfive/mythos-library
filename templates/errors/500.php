@@ -1,6 +1,11 @@
+<?php
+
+use Mythos\Core\Icons;
+
+?>
 <section class="lock-card">
     <div class="lock-header">
-        <div class="brand-monogram" aria-hidden="true">M</div>
+        <div class="brand-monogram" aria-hidden="true"><?= Icons::brandMark() ?></div>
         <h1 class="lock-title">Something Went Wrong</h1>
         <p class="lock-subtitle">Mythos Library encountered an unexpected error while processing your request.</p>
     </div>

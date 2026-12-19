@@ -1,6 +1,6 @@
 (() => {
     const STORAGE_KEY = 'mythos_theme';
-    const THEME_COLORS = { dark: '#161921', light: '#ffffff' };
+    const THEME_COLORS = { dark: '#141e25', light: '#fbf7f0' };
     const root = document.documentElement;
 
     function applyTheme(theme) {

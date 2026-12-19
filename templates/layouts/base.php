@@ -15,7 +15,7 @@ $backHref = $backHref ?? null;
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
     <meta name="color-scheme" content="dark light">
-    <meta name="theme-color" content="#161921">
+    <meta name="theme-color" content="#141e25">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Mythos">
@@ -24,6 +24,7 @@ $backHref = $backHref ?? null;
     <meta name="mythos-idle-minutes" content="<?= $e((string) ($sessionIdleMinutes ?? 15)) ?>">
     <title><?= $e($pageTitle ?? 'Mythos Library') ?></title>
     <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icons/mythos-mark.svg" type="image/svg+xml">
     <link rel="icon" href="/icons/icon-192.png" type="image/png">
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
     <link rel="stylesheet" href="<?= $e($asset('/assets/css/theme.css')) ?>">
@@ -41,7 +42,7 @@ $backHref = $backHref ?? null;
     <!-- Instant privacy curtain shown the moment the tab hides or closes -->
     <div id="privacy-curtain" class="privacy-curtain" hidden aria-hidden="true">
         <div class="privacy-curtain-inner">
-            <div class="brand-monogram" aria-hidden="true">M</div>
+            <div class="brand-monogram" aria-hidden="true"><?= Icons::brandMark() ?></div>
             <p class="privacy-curtain-title">Mythos Library Locked</p>
             <p class="privacy-curtain-sub">Enter your 6-digit PIN to resume reading.</p>
         </div>
@@ -58,15 +59,18 @@ $backHref = $backHref ?? null;
                 </a>
             <?php else: ?>
                 <a href="/library" class="appbar-brand" aria-label="Mythos Library">
-                    <span class="brand-monogram brand-monogram-sm" aria-hidden="true">M</span>
+                    <span class="brand-monogram brand-monogram-sm" aria-hidden="true"><?= Icons::brandMark() ?></span>
                 </a>
             <?php endif; ?>
             <div class="appbar-title"><?= $e($appBarTitle) ?></div>
 
             <!-- Desktop / wide layout brand + navigation -->
-            <a href="/library" class="brand-link">
-                <span class="brand-monogram brand-monogram-sm" aria-hidden="true">M</span>
-                <span class="brand-name">Mythos Library</span>
+            <a href="/library" class="brand-link" aria-label="Mythos Library">
+                <span class="brand-monogram brand-monogram-sm" aria-hidden="true"><?= Icons::brandMark() ?></span>
+                <span class="brand-text-stack">
+                    <span class="brand-name">Mythos</span>
+                    <span class="brand-sub">Library</span>
+                </span>
             </a>
 
             <nav class="main-nav" aria-label="Primary navigation">

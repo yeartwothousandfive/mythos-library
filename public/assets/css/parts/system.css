@@ -32,6 +32,11 @@
 .system-danger-head .section-heading {
     color: var(--danger-text);
     margin: 0;
+    flex: 1;
+}
+
+.system-danger-head .section-heading::after {
+    background: linear-gradient(90deg, var(--danger-border), transparent);
 }
 
 .system-two-col {

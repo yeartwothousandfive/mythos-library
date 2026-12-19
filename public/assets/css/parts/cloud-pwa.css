@@ -175,8 +175,8 @@
     width: 30px;
     height: 30px;
     border-radius: 8px;
-    background: rgba(14, 16, 20, 0.82);
-    border: 1px solid var(--border-strong);
+    background: rgba(11, 17, 22, 0.84);
+    border: 1px solid var(--border-accent);
     cursor: pointer;
 }
 
@@ -202,7 +202,7 @@ body.is-bulk-mode .book-card .cover-format-tag {
 }
 
 tr.is-bulk-selected {
-    background: rgba(200, 162, 106, 0.12);
+    background: var(--accent-soft);
 }
 
 .bulk-col {
@@ -415,13 +415,13 @@ summary:focus-visible {
     left: 0.45rem;
     bottom: 0.45rem;
     z-index: 2;
-    padding: 0.14rem 0.42rem;
-    border-radius: 999px;
+    padding: 0.14rem 0.46rem;
+    border-radius: var(--radius-pill);
     font-size: 0.66rem;
     font-weight: 700;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    background: rgba(20, 42, 30, 0.9);
+    background: rgba(16, 36, 31, 0.9);
     border: 1px solid var(--success-border);
     color: var(--success-text);
 }
