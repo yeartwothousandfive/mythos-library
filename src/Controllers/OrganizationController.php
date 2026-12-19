@@ -16,7 +16,7 @@ use Mythos\Repositories\ReadingRepository;
 use Mythos\Repositories\SmartShelfRepository;
 use Throwable;
 
-final class OrganizationController
+final class OrganizationController extends BaseController
 {
     private Config $config;
     private BookRepository $books;
@@ -818,20 +818,6 @@ final class OrganizationController
 
     private function notFound(): Response
     {
-        $html = $this->view->render('errors/404', [
-            'pageTitle' => 'Not Found — Mythos Library',
-            'csrfToken' => Csrf::token(),
-            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
-        ], 'layouts/base');
-        return Response::html($html, 404);
-    }
-
-    private function parseId(?string $raw): ?int
-    {
-        if ($raw === null || preg_match('/^\d+$/', $raw) !== 1) {
-            return null;
-        }
-        $val = (int) $raw;
-        return $val > 0 ? $val : null;
+        return $this->renderNotFound($this->view, $this->config);
     }
 }

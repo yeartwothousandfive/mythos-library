@@ -26,15 +26,15 @@ $backHref = $backHref ?? null;
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icons/icon-192.png" type="image/png">
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-    <link rel="stylesheet" href="/assets/css/theme.css">
-    <link rel="stylesheet" href="/assets/css/app.css">
-    <link rel="stylesheet" href="/assets/css/shell.css">
-    <script src="/assets/js/theme.js" defer></script>
-    <script src="/assets/js/session-guard.js" defer></script>
-    <script src="/assets/js/offline-store.js" defer></script>
-    <script src="/assets/js/app-shell.js" defer></script>
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/theme.css')) ?>">
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/app.css')) ?>">
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/shell.css')) ?>">
+    <script src="<?= $e($asset('/assets/js/theme.js')) ?>" defer></script>
+    <script src="<?= $e($asset('/assets/js/session-guard.js')) ?>" defer></script>
+    <script src="<?= $e($asset('/assets/js/offline-store.js')) ?>" defer></script>
+    <script src="<?= $e($asset('/assets/js/app-shell.js')) ?>" defer></script>
     <?php foreach (($extraScripts ?? []) as $scriptSrc): ?>
-        <script src="<?= $e($scriptSrc) ?>" defer></script>
+        <script src="<?= $e($asset((string) $scriptSrc)) ?>" defer></script>
     <?php endforeach; ?>
 </head>
 <body class="app-body" data-active-nav="<?= $e($activeNav) ?>">

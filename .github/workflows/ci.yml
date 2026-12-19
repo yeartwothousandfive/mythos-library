@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-sqlite:
+    name: PHP/JS Lint & SQLite Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo, pdo_mysql, pdo_sqlite, zip, mbstring, curl, openssl
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: PHP syntax check
+        run: |
+          find src bin public templates tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: JavaScript syntax check
+        run: |
+          for f in public/assets/js/*.js public/sw.js; do
+            node --check "$f"
+          done
+          for f in public/assets/js/reader/*.js; do
+            node --input-type=module --check < "$f"
+          done
+
+      - name: CSP template hygiene check (no inline scripts or styles)
+        run: |
+          php -r '
+            $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("templates"));
+            $errors = [];
+            foreach ($it as $file) {
+              if (!$file->isFile() || $file->getExtension() !== "php") continue;
+              $src = file_get_contents($file->getPathname());
+              $stripped = preg_replace("/<\?(?:php|=).*?\?>/s", "", $src);
+              if (preg_match("/<style\b/i", $stripped)) $errors[] = $file->getPathname() . ": inline <style> tag";
+              if (preg_match("/\sstyle\s*=/i", $stripped)) $errors[] = $file->getPathname() . ": inline style= attribute";
+              if (preg_match("/<script\b[^>]*>(?!\s*<\/script>)/i", $stripped)) $errors[] = $file->getPathname() . ": inline <script> body";
+            }
+            if ($errors !== []) {
+              fwrite(STDERR, implode("\n", $errors) . "\n");
+              exit(1);
+            }
+            echo "CSP template hygiene: OK\n";
+          '
+
+      - name: Run automated test suite (SQLite)
+        run: php tests/run.php
+
+  mysql8-integration:
+    name: MySQL 8 Migrations & Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: mythos_ci_root
+          MYSQL_DATABASE: mythos_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pmythos_ci_root"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo, pdo_mysql, zip, mbstring, curl, openssl
+
+      - name: Run full test suite against MySQL 8 (migrations + ONLY_FULL_GROUP_BY)
+        env:
+          TEST_DB_DSN: mysql:host=127.0.0.1;port=3306;dbname=mythos_test;charset=utf8mb4
+          TEST_DB_USER: root
+          TEST_DB_PASS: mythos_ci_root
+        run: php tests/run.php
+
+  docker-build:
+    name: Docker Image Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t mythos-library:ci .

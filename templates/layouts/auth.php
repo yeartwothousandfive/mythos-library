@@ -14,11 +14,11 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icons/icon-192.png" type="image/png">
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-    <link rel="stylesheet" href="/assets/css/theme.css">
-    <link rel="stylesheet" href="/assets/css/app.css">
-    <link rel="stylesheet" href="/assets/css/shell.css">
-    <script src="/assets/js/theme.js" defer></script>
-    <script src="/assets/js/pin.js" defer></script>
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/theme.css')) ?>">
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/app.css')) ?>">
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/shell.css')) ?>">
+    <script src="<?= $e($asset('/assets/js/theme.js')) ?>" defer></script>
+    <script src="<?= $e($asset('/assets/js/pin.js')) ?>" defer></script>
 </head>
 <body class="auth-body">
     <main class="auth-shell">

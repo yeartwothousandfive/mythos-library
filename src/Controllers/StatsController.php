@@ -18,7 +18,7 @@ use Mythos\Repositories\StatsRepository;
 /**
  * Phase 5 — Reading history session APIs, Reading History log, and Personal Statistics dashboard.
  */
-final class StatsController
+final class StatsController extends BaseController
 {
     private Config $config;
     private BookRepository $books;
@@ -201,14 +201,5 @@ final class StatsController
         }
 
         return Response::json(['ok' => true]);
-    }
-
-    private function parseId(?string $raw): ?int
-    {
-        if ($raw === null || !ctype_digit($raw)) {
-            return null;
-        }
-        $id = (int) $raw;
-        return $id > 0 ? $id : null;
     }
 }

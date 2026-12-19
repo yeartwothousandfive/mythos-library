@@ -21,7 +21,7 @@ use Throwable;
  * Phase 3 & 5 — built-in readers (EPUB/MOBI/CBZ via foliate-js, PDF via PDF.js, plain TXT),
  * format-specific progress saving, and in-reader bookmarks, highlights & notes.
  */
-final class ReaderController
+final class ReaderController extends BaseController
 {
     private Config $config;
     private BookRepository $books;
@@ -428,24 +428,8 @@ final class ReaderController
         return $this->books->findFileById($bookId, $fileId);
     }
 
-    private function parseId(?string $raw): ?int
-    {
-        if ($raw === null || !ctype_digit($raw)) {
-            return null;
-        }
-        $id = (int) $raw;
-
-        return $id > 0 ? $id : null;
-    }
-
     private function notFound(): Response
     {
-        $html = $this->view->render('errors/404', [
-            'pageTitle' => 'Not Found — Mythos Library',
-            'csrfToken' => Csrf::token(),
-            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
-        ], 'layouts/base');
-
-        return Response::html($html, 404);
+        return $this->renderNotFound($this->view, $this->config);
     }
 }

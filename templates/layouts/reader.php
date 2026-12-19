@@ -19,12 +19,12 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icons/icon-192.png" type="image/png">
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-    <link rel="stylesheet" href="/assets/css/theme.css">
-    <link rel="stylesheet" href="/assets/css/reader.css">
-    <script src="/assets/js/theme.js" defer></script>
-    <script src="/assets/js/session-guard.js" defer></script>
-    <script src="/assets/js/offline-store.js" defer></script>
-    <script type="module" src="/assets/js/reader/app.js"></script>
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/theme.css')) ?>">
+    <link rel="stylesheet" href="<?= $e($asset('/assets/css/reader.css')) ?>">
+    <script src="<?= $e($asset('/assets/js/theme.js')) ?>" defer></script>
+    <script src="<?= $e($asset('/assets/js/session-guard.js')) ?>" defer></script>
+    <script src="<?= $e($asset('/assets/js/offline-store.js')) ?>" defer></script>
+    <script type="module" src="<?= $e($asset('/assets/js/reader/app.js')) ?>"></script>
 </head>
 <body class="reader-body">
     <!-- Instant privacy curtain shown the moment the tab hides or closes -->

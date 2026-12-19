@@ -6,25 +6,44 @@ namespace Mythos\Core;
 
 final class Router
 {
-    /** @var list<array{method: string, pattern: string, regex: string, handler: callable, requireAuth: bool}> */
+    /** @var list<array{method: string, pattern: string, regex: string, handler: callable, requireAuth: bool, requireCsrf: bool}> */
     private array $routes = [];
 
     public function get(string $pattern, callable $handler, bool $requireAuth = true): void
     {
-        $this->add('GET', $pattern, $handler, $requireAuth);
+        $this->add('GET', $pattern, $handler, $requireAuth, false);
     }
 
-    public function post(string $pattern, callable $handler, bool $requireAuth = true): void
+    public function post(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true): void
     {
-        $this->add('POST', $pattern, $handler, $requireAuth);
+        $this->add('POST', $pattern, $handler, $requireAuth, $requireCsrf);
     }
 
-    public function put(string $pattern, callable $handler, bool $requireAuth = true): void
+    public function put(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true): void
     {
-        $this->add('PUT', $pattern, $handler, $requireAuth);
+        $this->add('PUT', $pattern, $handler, $requireAuth, $requireCsrf);
     }
 
-    private function add(string $method, string $pattern, callable $handler, bool $requireAuth): void
+    /**
+     * Returns route metadata for diagnostics and security policy tests.
+     *
+     * @return list<array{method: string, pattern: string, requireAuth: bool, requireCsrf: bool}>
+     */
+    public function routes(): array
+    {
+        $out = [];
+        foreach ($this->routes as $route) {
+            $out[] = [
+                'method' => $route['method'],
+                'pattern' => $route['pattern'],
+                'requireAuth' => $route['requireAuth'],
+                'requireCsrf' => $route['requireCsrf'],
+            ];
+        }
+        return $out;
+    }
+
+    private function add(string $method, string $pattern, callable $handler, bool $requireAuth, bool $requireCsrf): void
     {
         $regex = preg_replace('/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/', '(?P<$1>[^/]+)', $pattern);
         $this->routes[] = [
@@ -33,6 +52,7 @@ final class Router
             'regex' => '#^' . $regex . '$#',
             'handler' => $handler,
             'requireAuth' => $requireAuth,
+            'requireCsrf' => $requireCsrf,
         ];
     }
 
@@ -58,6 +78,16 @@ final class Router
                     ? '/?next=' . rawurlencode($next)
                     : '/';
                 return Response::redirect($target);
+            }
+
+            // Server-side CSRF guard for state-changing routes (enabled by default on POST/PUT)
+            if ($route['requireCsrf'] && !Csrf::verify($request->csrfToken())) {
+                if ($request->expectsJson()) {
+                    return Response::json(['error' => 'Invalid security token. Please refresh and try again.'], 403);
+                }
+
+                Flash::set('error', 'Security token mismatch. Please try submitting again.');
+                return Response::redirect($auth->isAuthenticated() ? '/library' : '/');
             }
 
             $params = [];

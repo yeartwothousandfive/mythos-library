@@ -20,7 +20,7 @@ use Mythos\Services\FileValidator;
  * Phase 5 — Bookmarks, highlights, notes (in-reader JSON APIs, Book Details actions,
  * cross-library Notebook hub, and Markdown export).
  */
-final class AnnotationController
+final class AnnotationController extends BaseController
 {
     private Config $config;
     private BookRepository $books;
@@ -615,15 +615,6 @@ final class AnnotationController
         return $safe === '/library' && $raw !== '/library' ? $fallback : $safe;
     }
 
-    private function parseId(?string $raw): ?int
-    {
-        if ($raw === null || !ctype_digit($raw)) {
-            return null;
-        }
-        $id = (int) $raw;
-        return $id > 0 ? $id : null;
-    }
-
     /**
      * Distinguishes real JSON/fetch API calls from standard HTML <form method="post"> submissions.
      */
@@ -640,12 +631,6 @@ final class AnnotationController
 
     private function notFound(): Response
     {
-        $html = $this->view->render('errors/404', [
-            'pageTitle' => 'Not Found — Mythos Library',
-            'csrfToken' => Csrf::token(),
-            'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
-        ], 'layouts/base');
-
-        return Response::html($html, 404);
+        return $this->renderNotFound($this->view, $this->config);
     }
 }

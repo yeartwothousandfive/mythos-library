@@ -8,7 +8,7 @@
  * Also handles PWA Web Share Target (POST /share-target) by temporarily handing shared ebook
  * files into IndexedDB and redirecting to /manage?shared=1 (which remains behind your 6-digit PIN).
  */
-const CACHE = 'mythos-static-v7';
+const CACHE = 'mythos-static-v8';
 const STATIC_PREFIXES = ['/assets/', '/icons/'];
 const OFFLINE_DB_NAME = 'mythos-offline-v1';
 const OFFLINE_DB_VERSION = 1;
