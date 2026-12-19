@@ -73,6 +73,23 @@ final class Request
         if (isset($_SERVER['CONTENT_LENGTH']) && is_string($_SERVER['CONTENT_LENGTH'])) {
             $headers['content-length'] = $_SERVER['CONTENT_LENGTH'];
         }
+        // Preserve Authorization across Apache mod_rewrite, CGI/FastCGI, and mod_php
+        if (!isset($headers['authorization']) || trim($headers['authorization']) === '') {
+            $redirectAuth = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? null;
+            if (is_string($redirectAuth) && trim($redirectAuth) !== '') {
+                $headers['authorization'] = $redirectAuth;
+            } elseif (function_exists('getallheaders')) {
+                $allHeaders = @getallheaders();
+                if (is_array($allHeaders)) {
+                    foreach ($allHeaders as $hKey => $hVal) {
+                        if (is_string($hKey) && is_string($hVal) && strcasecmp($hKey, 'Authorization') === 0 && trim($hVal) !== '') {
+                            $headers['authorization'] = $hVal;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         $remoteAddr = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
         $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
@@ -253,6 +270,19 @@ final class Request
     public function header(string $name, ?string $default = null): ?string
     {
         return $this->headers[strtolower($name)] ?? $default;
+    }
+
+    /**
+     * Extracts the raw token from an `Authorization: Bearer <token>` header, if present.
+     */
+    public function bearerToken(): ?string
+    {
+        $auth = trim((string) ($this->header('authorization') ?? ''));
+        if ($auth === '' || preg_match('/^Bearer\s+(\S+)$/i', $auth, $m) !== 1) {
+            return null;
+        }
+        $token = trim($m[1]);
+        return $token !== '' ? $token : null;
     }
 
     public function clientIp(): string

@@ -194,6 +194,8 @@ function createTestPdo(string $rootDir): ?PDO
     $pdo->exec('CREATE TABLE reading_history (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, opened_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, ended_at TEXT NULL, duration_seconds INTEGER NOT NULL DEFAULT 0, progress_start REAL NULL, progress_end REAL NULL)');
     $pdo->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, event_type TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT "ok", ip_hash TEXT NULL, request_id TEXT NULL, target TEXT NULL, details_json TEXT NULL)');
     $pdo->exec('CREATE TABLE rate_limits (bucket_key TEXT PRIMARY KEY, window_started_at INTEGER NOT NULL, hit_count INTEGER NOT NULL DEFAULT 1, expires_at INTEGER NOT NULL)');
+    $pdo->exec('CREATE TABLE api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE, device_name TEXT NOT NULL, device_platform TEXT NOT NULL DEFAULT "android", app_version TEXT NULL, last_used_at TEXT NULL, expires_at TEXT NOT NULL, revoked_at TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+    $pdo->exec('CREATE TABLE pending_uploads (upload_id TEXT PRIMARY KEY, token_id INTEGER NULL, storage_key TEXT NOT NULL, format TEXT NOT NULL, mime_type TEXT NOT NULL, original_filename TEXT NOT NULL, declared_size INTEGER NOT NULL, book_id INTEGER NULL, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
 
     return $pdo;
 }

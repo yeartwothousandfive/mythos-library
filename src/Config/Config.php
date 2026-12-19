@@ -157,6 +157,17 @@ final class Config
         return $this->sessionMaxHours() * 3600;
     }
 
+    public function mobileTokenTtlDays(): int
+    {
+        $days = (int) $this->get('MOBILE_TOKEN_TTL_DAYS', '90');
+        return max(1, min(365, $days));
+    }
+
+    public function mobileTokenTtlSeconds(): int
+    {
+        return $this->mobileTokenTtlDays() * 86400;
+    }
+
     /**
      * Trusted reverse-proxy IPs/CIDRs allowed to supply X-Forwarded-* headers.
      * Defaults to RFC 1918 + RFC 6598 CGNAT (Render/cloud load balancers) + loopback

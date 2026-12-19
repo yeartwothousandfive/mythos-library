@@ -536,6 +536,88 @@ $overallClass = match ($overall) {
     <ul id="offline-pinned-list" class="preflight-list mt-1" hidden></ul>
 </section>
 
+<!-- Mobile App & Connected Devices -->
+<?php
+$mobileTokenRows = is_array($mobileTokens ?? null) ? $mobileTokens : [];
+$serverUrlDisplay = is_string($mobileServerUrl ?? null) ? $mobileServerUrl : '';
+?>
+<section class="card system-panel" id="mobile-devices-panel" aria-labelledby="mobile-devices-heading">
+    <div class="system-panel-head">
+        <div>
+            <h2 id="mobile-devices-heading" class="section-heading">Mobile App &amp; Connected Devices</h2>
+            <p class="muted-text">
+                Connect the native Android app using your server URL below and your 6-digit PIN. Tokens are stored hashed on the server and can be revoked immediately.
+            </p>
+        </div>
+        <?php if ($mobileTokenRows !== []): ?>
+            <form method="post" action="/system/mobile-tokens/revoke-all" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                <button type="submit" class="btn btn-danger btn-sm">
+                    <span>Disconnect All Devices</span>
+                </button>
+            </form>
+        <?php endif; ?>
+    </div>
+
+    <?php if ($serverUrlDisplay !== ''): ?>
+        <dl class="system-kv-grid">
+            <div>
+                <dt>Server URL for Mobile App</dt>
+                <dd><code><?= $e($serverUrlDisplay) ?></code></dd>
+            </div>
+            <div>
+                <dt>API Version</dt>
+                <dd><code>/api/v1</code> (Bearer Token)</dd>
+            </div>
+            <div>
+                <dt>Connected Devices</dt>
+                <dd><?= $e((string) count($mobileTokenRows)) ?></dd>
+            </div>
+        </dl>
+    <?php endif; ?>
+
+    <?php if ($mobileTokenRows === []): ?>
+        <p class="muted-text mt-sm">No mobile devices are currently connected.</p>
+    <?php else: ?>
+        <div class="audit-log-table-wrap mt-1">
+            <table class="audit-log-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Device</th>
+                        <th scope="col">Platform</th>
+                        <th scope="col">App Version</th>
+                        <th scope="col">Last Active</th>
+                        <th scope="col">Expires</th>
+                        <th scope="col">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($mobileTokenRows as $tok): ?>
+                        <?php
+                        $tokId = (int) ($tok['id'] ?? 0);
+                        $tokLast = (string) ($tok['last_used_at'] ?? $tok['created_at'] ?? '');
+                        $tokExp = (string) ($tok['expires_at'] ?? '');
+                        ?>
+                        <tr>
+                            <td><strong><?= $e((string) ($tok['device_name'] ?? 'Mobile Device')) ?></strong></td>
+                            <td><code><?= $e((string) ($tok['device_platform'] ?? 'android')) ?></code></td>
+                            <td><?= !empty($tok['app_version']) ? $e((string) $tok['app_version']) : '&mdash;' ?></td>
+                            <td><time datetime="<?= $e($tokLast) ?>" data-utc="<?= $e($tokLast) ?>"><?= $e($tokLast) ?> UTC</time></td>
+                            <td><time datetime="<?= $e($tokExp) ?>" data-utc="<?= $e($tokExp) ?>"><?= $e($tokExp) ?> UTC</time></td>
+                            <td>
+                                <form method="post" action="/system/mobile-tokens/<?= $e((string) $tokId) ?>/revoke" class="inline-form">
+                                    <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+                                    <button type="submit" class="btn btn-outline btn-sm">Revoke</button>
+                                </form>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    <?php endif; ?>
+</section>
+
 <!-- Security Audit Log -->
 <?php $auditRows = is_array($auditLogs ?? null) ? $auditLogs : []; ?>
 <section class="card system-panel" id="security-audit-log-panel" aria-labelledby="audit-log-heading">

@@ -69,9 +69,11 @@ final class Logger
                 $clean = str_replace($secret, '[REDACTED]', $clean);
             }
         }
-        // Scrub Telegram bot URL patterns even if token was not pre-registered
+        // Scrub Telegram bot URL patterns and Bearer tokens even if not pre-registered
         $clean = preg_replace('/bot\d{5,}:[A-Za-z0-9_-]{20,}/', 'bot[REDACTED]', $clean) ?? $clean;
         $clean = preg_replace('/bot\d{5,}%3A[A-Za-z0-9_%-]{20,}/i', 'bot[REDACTED]', $clean) ?? $clean;
+        $clean = preg_replace('/\bBearer\s+[A-Za-z0-9._~+\/-]{16,}=*/i', 'Bearer [REDACTED]', $clean) ?? $clean;
+        $clean = preg_replace('/\bmythos_m1_[a-f0-9]{16,}\b/i', 'mythos_m1_[REDACTED]', $clean) ?? $clean;
         return $clean;
     }
 

@@ -6,6 +6,8 @@ namespace Mythos\Core;
 
 use Mythos\Config\Config;
 use Mythos\Controllers\AnnotationController;
+use Mythos\Controllers\Api\MobileApiController;
+use Mythos\Controllers\Api\MobileUploadController;
 use Mythos\Controllers\AuthController;
 use Mythos\Controllers\BookController;
 use Mythos\Controllers\LibraryController;
@@ -88,6 +90,7 @@ final class App
         $preflightService = $overrides['preflightService'] ?? null;
         $rateLimiter = $overrides['rateLimiter'] ?? new RateLimiter($pdo, $config->appKey());
         $auditLogger = $overrides['auditLogger'] ?? new AuditLogger($pdo, $config->appKey());
+        $mobileAuth = $overrides['mobileAuth'] ?? new MobileAuth($config, $pdo, $rateLimiter, $auditLogger);
 
         $authController = new AuthController($config, $auth, $view, $auditLogger);
         $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository, $smartShelfRepository, $pdo);
@@ -109,11 +112,34 @@ final class App
         $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository, $smartShelfRepository);
         $annotationController = new AnnotationController($config, $bookRepository, $annotationRepository, $view);
         $statsController = new StatsController($config, $bookRepository, $statsRepository, $view);
-        $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view, $backupService, $preflightService, $telegramService, $auditLogger, $rateLimiter);
+        $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view, $backupService, $preflightService, $telegramService, $auditLogger, $rateLimiter, $mobileAuth);
         $telegramController = new TelegramController($config, $bookRepository, $storage, $telegramService, $rateLimiter, $auditLogger);
+        $mobileApiController = new MobileApiController(
+            $config,
+            $pdo,
+            $mobileAuth,
+            $bookRepository,
+            $readingRepository,
+            $orgRepository,
+            $smartShelfRepository,
+            $annotationRepository,
+            $statsRepository,
+            $storage,
+            $auditLogger,
+            $rateLimiter
+        );
+        $mobileUploadController = new MobileUploadController(
+            $config,
+            $pdo,
+            $mobileAuth,
+            $bookRepository,
+            $storage,
+            $rateLimiter
+        );
 
         $router = new Router();
         $router->setAuditLogger($auditLogger);
+        $router->setMobileAuth($mobileAuth);
 
         // Public routes (authentication, health & stateless webhook)
         // AuthController handles CSRF with custom lock-screen/beacon responses on /login, /logout, /lock
@@ -237,7 +263,61 @@ final class App
         $router->post('/system/telegram/status', [$systemController, 'telegramStatus'], requireAuth: true);
         $router->post('/system/telegram/register', [$systemController, 'telegramRegisterWebhook'], requireAuth: true);
         $router->post('/system/telegram/remove', [$systemController, 'telegramRemoveWebhook'], requireAuth: true);
+        $router->post('/system/mobile-tokens/{id}/revoke', [$systemController, 'revokeMobileToken'], requireAuth: true);
+        $router->post('/system/mobile-tokens/revoke-all', [$systemController, 'revokeAllMobileTokens'], requireAuth: true);
         $router->post('/system/library/erase', [$systemController, 'eraseLibrary'], requireAuth: true);
+
+        // Mobile API v1 — Stateless Bearer-authenticated JSON endpoints for native mobile clients
+        $router->post('/api/v1/auth/login', [$mobileApiController, 'login'], requireAuth: false, requireCsrf: false, authMode: 'bearer');
+        $router->get('/api/v1/auth/me', [$mobileApiController, 'me'], requireAuth: true, authMode: 'bearer');
+        $router->post('/api/v1/auth/logout', [$mobileApiController, 'logout'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/auth/revoke-all', [$mobileApiController, 'revokeAll'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+
+        $router->get('/api/v1/sync', [$mobileApiController, 'sync'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/books', [$mobileApiController, 'listBooks'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/books/{id}', [$mobileApiController, 'showBook'], requireAuth: true, authMode: 'bearer');
+        $router->patch('/api/v1/books/{id}', [$mobileApiController, 'updateBook'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->delete('/api/v1/books/{id}', [$mobileApiController, 'deleteBook'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/favorite', [$mobileApiController, 'toggleFavorite'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/status', [$mobileApiController, 'updateStatus'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/rating', [$mobileApiController, 'updateRating'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->get('/api/v1/books/{id}/cover', [$mobileApiController, 'cover'], requireAuth: true, authMode: 'bearer');
+
+        $router->get('/api/v1/books/{id}/files/{fileId}/source', [$mobileApiController, 'fileSource'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/books/{id}/files/{fileId}/raw', [$mobileApiController, 'fileRaw'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/books/{id}/progress', [$mobileApiController, 'getProgress'], requireAuth: true, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/progress', [$mobileApiController, 'saveProgress'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->get('/api/v1/reader/preferences', [$mobileApiController, 'getReaderPreferences'], requireAuth: true, authMode: 'bearer');
+        $router->post('/api/v1/reader/preferences', [$mobileApiController, 'saveReaderPreferences'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+
+        $router->get('/api/v1/annotations', [$mobileApiController, 'listAllAnnotations'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/books/{id}/annotations', [$mobileApiController, 'listBookAnnotations'], requireAuth: true, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/bookmarks', [$mobileApiController, 'createBookmark'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->patch('/api/v1/books/{id}/bookmarks/{itemId}', [$mobileApiController, 'updateBookmark'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->delete('/api/v1/books/{id}/bookmarks/{itemId}', [$mobileApiController, 'deleteBookmark'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/highlights', [$mobileApiController, 'createHighlight'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->patch('/api/v1/books/{id}/highlights/{itemId}', [$mobileApiController, 'updateHighlight'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->delete('/api/v1/books/{id}/highlights/{itemId}', [$mobileApiController, 'deleteHighlight'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/books/{id}/notes', [$mobileApiController, 'createNote'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->patch('/api/v1/books/{id}/notes/{itemId}', [$mobileApiController, 'updateNote'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->delete('/api/v1/books/{id}/notes/{itemId}', [$mobileApiController, 'deleteNote'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+
+        $router->post('/api/v1/books/{id}/sessions', [$mobileApiController, 'startSession'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->patch('/api/v1/books/{id}/sessions/{sessionId}', [$mobileApiController, 'updateSession'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->get('/api/v1/stats', [$mobileApiController, 'stats'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/history', [$mobileApiController, 'history'], requireAuth: true, authMode: 'bearer');
+
+        $router->get('/api/v1/collections', [$mobileApiController, 'listCollections'], requireAuth: true, authMode: 'bearer');
+        $router->post('/api/v1/collections', [$mobileApiController, 'createCollection'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->get('/api/v1/series', [$mobileApiController, 'listSeries'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/authors', [$mobileApiController, 'listAuthors'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/smart-shelves', [$mobileApiController, 'listSmartShelves'], requireAuth: true, authMode: 'bearer');
+        $router->get('/api/v1/search', [$mobileApiController, 'quickSearch'], requireAuth: true, authMode: 'bearer');
+
+        $router->post('/api/v1/uploads/init', [$mobileUploadController, 'init'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/uploads/complete', [$mobileUploadController, 'complete'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->post('/api/v1/uploads/abort', [$mobileUploadController, 'abort'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
+        $router->put('/api/v1/local-storage/upload', [$mobileUploadController, 'localUpload'], requireAuth: true, requireCsrf: false, authMode: 'bearer');
 
         return [
             'router' => $router,
@@ -260,7 +340,10 @@ final class App
                 'stats' => $statsController,
                 'system' => $systemController,
                 'telegram' => $telegramController,
+                'mobileApi' => $mobileApiController,
+                'mobileUpload' => $mobileUploadController,
             ],
+            'mobileAuth' => $mobileAuth,
         ];
     }
 }

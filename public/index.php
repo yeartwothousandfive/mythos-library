@@ -116,8 +116,10 @@ try {
     $audit = new AuditLogger($pdo, $config->appKey());
     $auth = new Auth($config, $pdo, $rateLimiter, $audit);
 
-    // Avoid creating stray browser session rows in DB for stateless Telegram webhook & readiness checks
-    $isStateless = $isTelegramWebhook || ($request->method() === 'GET' && $request->path() === '/health/ready');
+    // Avoid creating stray browser session rows in DB for stateless Mobile API v1, Telegram webhook & readiness checks
+    $isStateless = $isTelegramWebhook
+        || str_starts_with($request->path(), '/api/v1/')
+        || ($request->method() === 'GET' && $request->path() === '/health/ready');
     if (!$isStateless) {
         $auth->startSession($request->isHttps());
     }

@@ -3,6 +3,9 @@ Options -Indexes
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
+    # Preserve Authorization header for stateless Mobile API v1 Bearer authentication
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
     # Block direct web access to hidden dotfiles
     RewriteRule (^|/)\. - [F,L]
 

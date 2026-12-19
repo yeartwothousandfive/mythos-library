@@ -10,6 +10,7 @@ use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
 use Mythos\Core\Flash;
 use Mythos\Core\Logger;
+use Mythos\Core\MobileAuth;
 use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
@@ -42,6 +43,7 @@ final class SystemController
     private View $view;
     private ?AuditLogger $audit;
     private ?RateLimiter $rateLimiter;
+    private ?MobileAuth $mobileAuth;
 
     public function __construct(
         Config $config,
@@ -54,7 +56,8 @@ final class SystemController
         ?PreflightService $preflight = null,
         ?TelegramBotService $telegram = null,
         ?AuditLogger $audit = null,
-        ?RateLimiter $rateLimiter = null
+        ?RateLimiter $rateLimiter = null,
+        ?MobileAuth $mobileAuth = null
     ) {
         $this->config = $config;
         $this->pdo = $pdo;
@@ -67,6 +70,7 @@ final class SystemController
         $this->telegram = $telegram ?? new TelegramBotService($config->telegramBotToken());
         $this->audit = $audit;
         $this->rateLimiter = $rateLimiter;
+        $this->mobileAuth = $mobileAuth;
     }
 
     /**
@@ -483,6 +487,44 @@ final class SystemController
     }
 
     /**
+     * POST /system/mobile-tokens/{id}/revoke — Revokes a single native mobile device token.
+     *
+     * @param array<string, string> $params
+     */
+    public function revokeMobileToken(Request $request, array $params): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        $rawId = trim((string) ($params['id'] ?? ''));
+        $tokenId = (ctype_digit($rawId) && strlen($rawId) <= 18) ? (int) $rawId : 0;
+        if ($tokenId > 0 && $this->mobileAuth?->revokeToken($tokenId, $request->clientIp())) {
+            Flash::set('success', 'Disconnected mobile device token.');
+        } else {
+            Flash::set('warning', 'Device token was already revoked or not found.');
+        }
+
+        return Response::redirect('/system#mobile-devices-panel');
+    }
+
+    /**
+     * POST /system/mobile-tokens/revoke-all — Revokes every active mobile device token.
+     */
+    public function revokeAllMobileTokens(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Please try again.');
+            return Response::redirect('/system');
+        }
+
+        $count = $this->mobileAuth?->revokeAllTokens($request->clientIp()) ?? 0;
+        Flash::set('success', sprintf('Disconnected %d mobile device token(s).', $count));
+        return Response::redirect('/system#mobile-devices-panel');
+    }
+
+    /**
      * @param array<string, mixed>|null $verifyReport
      * @param array<string, mixed>|null $auditReport
      * @param array<string, mixed>|null $telegramReport
@@ -540,6 +582,8 @@ final class SystemController
             'telegramWebhookUrl' => $this->config->telegramWebhookUrl(),
             'telegramReport' => $telegramReport,
             'telegramError' => $telegramError,
+            'mobileTokens' => $this->mobileAuth?->listActiveTokens() ?? [],
+            'mobileServerUrl' => $this->config->appUrl(),
         ], 'layouts/base');
 
         return Response::html($html);

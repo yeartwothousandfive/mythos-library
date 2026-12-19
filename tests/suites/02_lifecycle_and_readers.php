@@ -44,20 +44,29 @@ return static function (array &$state): void {
     echo "\n7. RateLimiter, Router guards & Phase 2 E2E book lifecycle\n";
 
     // Route security policy audit (ensures App::boot() keeps auth & CSRF locked down by default)
-    $publicAllowlist = ['/', '/login', '/logout', '/lock', '/health', '/health/ready', '/webhook/telegram'];
+    $publicAllowlist = ['/', '/login', '/logout', '/lock', '/health', '/health/ready', '/webhook/telegram', '/api/v1/auth/login'];
     $csrfOptOutAllowlist = ['/login', '/logout', '/lock', '/webhook/telegram', '/share-target', '/api/local-storage/upload'];
     $unexpectedPublic = [];
     $unexpectedNoCsrf = [];
+    $unexpectedBearerNonApi = [];
     foreach ($router->routes() as $r) {
         if (!$r['requireAuth'] && !in_array($r['pattern'], $publicAllowlist, true)) {
             $unexpectedPublic[] = $r['method'] . ' ' . $r['pattern'];
         }
-        if (in_array($r['method'], ['POST', 'PUT'], true) && !$r['requireCsrf'] && !in_array($r['pattern'], $csrfOptOutAllowlist, true)) {
+        $authMode = (string) ($r['authMode'] ?? 'session');
+        if ($authMode === 'bearer') {
+            if (!str_starts_with($r['pattern'], '/api/v1/')) {
+                $unexpectedBearerNonApi[] = $r['method'] . ' ' . $r['pattern'];
+            }
+            continue;
+        }
+        if (in_array($r['method'], ['POST', 'PUT', 'PATCH', 'DELETE'], true) && !$r['requireCsrf'] && !in_array($r['pattern'], $csrfOptOutAllowlist, true)) {
             $unexpectedNoCsrf[] = $r['method'] . ' ' . $r['pattern'];
         }
     }
     assertTrue($unexpectedPublic === [], 'App::boot() restricts unauthenticated routes strictly to the public allowlist');
-    assertTrue($unexpectedNoCsrf === [], 'App::boot() enforces router-level CSRF on all mutating routes outside explicit opt-outs');
+    assertTrue($unexpectedNoCsrf === [], 'App::boot() enforces router-level CSRF on all mutating session routes outside explicit opt-outs');
+    assertTrue($unexpectedBearerNonApi === [], 'App::boot() scopes Bearer auth strictly to /api/v1/* routes');
 
     // RateLimiter tests
     $now = 1700000000;

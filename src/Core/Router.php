@@ -6,34 +6,50 @@ namespace Mythos\Core;
 
 final class Router
 {
-    /** @var list<array{method: string, pattern: string, regex: string, handler: callable, requireAuth: bool, requireCsrf: bool}> */
+    /** @var list<array{method: string, pattern: string, regex: string, handler: callable, requireAuth: bool, requireCsrf: bool, authMode: string}> */
     private array $routes = [];
     private ?AuditLogger $audit = null;
+    private ?MobileAuth $mobileAuth = null;
 
     public function setAuditLogger(?AuditLogger $audit): void
     {
         $this->audit = $audit;
     }
 
-    public function get(string $pattern, callable $handler, bool $requireAuth = true): void
+    public function setMobileAuth(?MobileAuth $mobileAuth): void
     {
-        $this->add('GET', $pattern, $handler, $requireAuth, false);
+        $this->mobileAuth = $mobileAuth;
     }
 
-    public function post(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true): void
+    public function get(string $pattern, callable $handler, bool $requireAuth = true, string $authMode = 'session'): void
     {
-        $this->add('POST', $pattern, $handler, $requireAuth, $requireCsrf);
+        $this->add('GET', $pattern, $handler, $requireAuth, false, $authMode);
     }
 
-    public function put(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true): void
+    public function post(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true, string $authMode = 'session'): void
     {
-        $this->add('PUT', $pattern, $handler, $requireAuth, $requireCsrf);
+        $this->add('POST', $pattern, $handler, $requireAuth, $requireCsrf, $authMode);
+    }
+
+    public function put(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true, string $authMode = 'session'): void
+    {
+        $this->add('PUT', $pattern, $handler, $requireAuth, $requireCsrf, $authMode);
+    }
+
+    public function patch(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true, string $authMode = 'session'): void
+    {
+        $this->add('PATCH', $pattern, $handler, $requireAuth, $requireCsrf, $authMode);
+    }
+
+    public function delete(string $pattern, callable $handler, bool $requireAuth = true, bool $requireCsrf = true, string $authMode = 'session'): void
+    {
+        $this->add('DELETE', $pattern, $handler, $requireAuth, $requireCsrf, $authMode);
     }
 
     /**
      * Returns route metadata for diagnostics and security policy tests.
      *
-     * @return list<array{method: string, pattern: string, requireAuth: bool, requireCsrf: bool}>
+     * @return list<array{method: string, pattern: string, requireAuth: bool, requireCsrf: bool, authMode: string}>
      */
     public function routes(): array
     {
@@ -44,13 +60,20 @@ final class Router
                 'pattern' => $route['pattern'],
                 'requireAuth' => $route['requireAuth'],
                 'requireCsrf' => $route['requireCsrf'],
+                'authMode' => $route['authMode'],
             ];
         }
         return $out;
     }
 
-    private function add(string $method, string $pattern, callable $handler, bool $requireAuth, bool $requireCsrf): void
-    {
+    private function add(
+        string $method,
+        string $pattern,
+        callable $handler,
+        bool $requireAuth,
+        bool $requireCsrf,
+        string $authMode = 'session'
+    ): void {
         $regex = preg_replace('/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/', '(?P<$1>[^/]+)', $pattern);
         $this->routes[] = [
             'method' => strtoupper($method),
@@ -59,6 +82,7 @@ final class Router
             'handler' => $handler,
             'requireAuth' => $requireAuth,
             'requireCsrf' => $requireCsrf,
+            'authMode' => $authMode,
         ];
     }
 
@@ -74,29 +98,39 @@ final class Router
             }
 
             // Server-side authentication guard for every private route
-            if ($route['requireAuth'] && !$auth->isAuthenticated()) {
-                if ($request->expectsJson() || $request->method() !== 'GET') {
-                    return Response::json(['error' => 'Authentication required.'], 401);
+            if ($route['authMode'] === 'bearer') {
+                if ($route['requireAuth']) {
+                    $token = $this->mobileAuth?->authenticate($request);
+                    if ($token === null) {
+                        return Response::json(['error' => 'Authentication required.'], 401)
+                            ->withHeader('WWW-Authenticate', 'Bearer realm="Mythos Library"');
+                    }
+                }
+            } else {
+                if ($route['requireAuth'] && !$auth->isAuthenticated()) {
+                    if ($request->expectsJson() || $request->method() !== 'GET') {
+                        return Response::json(['error' => 'Authentication required.'], 401);
+                    }
+
+                    $next = Auth::sanitizeNextPath($request->fullPathWithQuery());
+                    $target = $next !== '/library'
+                        ? '/?next=' . rawurlencode($next)
+                        : '/';
+                    return Response::redirect($target);
                 }
 
-                $next = Auth::sanitizeNextPath($request->fullPathWithQuery());
-                $target = $next !== '/library'
-                    ? '/?next=' . rawurlencode($next)
-                    : '/';
-                return Response::redirect($target);
-            }
+                // Server-side CSRF guard for state-changing session routes (enabled by default on POST/PUT/PATCH/DELETE)
+                if ($route['requireCsrf'] && !Csrf::verify($request->csrfToken())) {
+                    $this->audit?->record('security.csrf_mismatch', 'denied', $request->clientIp(), $request->path(), [
+                        'method' => $request->method(),
+                    ]);
+                    if ($request->expectsJson()) {
+                        return Response::json(['error' => 'Invalid security token. Please refresh and try again.'], 403);
+                    }
 
-            // Server-side CSRF guard for state-changing routes (enabled by default on POST/PUT)
-            if ($route['requireCsrf'] && !Csrf::verify($request->csrfToken())) {
-                $this->audit?->record('security.csrf_mismatch', 'denied', $request->clientIp(), $request->path(), [
-                    'method' => $request->method(),
-                ]);
-                if ($request->expectsJson()) {
-                    return Response::json(['error' => 'Invalid security token. Please refresh and try again.'], 403);
+                    Flash::set('error', 'Security token mismatch. Please try submitting again.');
+                    return Response::redirect($auth->isAuthenticated() ? '/library' : '/');
                 }
-
-                Flash::set('error', 'Security token mismatch. Please try submitting again.');
-                return Response::redirect($auth->isAuthenticated() ? '/library' : '/');
             }
 
             $params = [];
@@ -107,6 +141,11 @@ final class Router
             }
 
             return ($route['handler'])($request, $params);
+        }
+
+        // Stateless Mobile API v1 always returns clean JSON 404 without touching browser sessions
+        if (str_starts_with($request->path(), '/api/v1/')) {
+            return Response::json(['error' => 'Not found.'], 404);
         }
 
         // Unauthenticated visitors hitting unknown routes are sent to the PIN lock screen
