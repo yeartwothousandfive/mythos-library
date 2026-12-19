@@ -132,13 +132,14 @@ foreach ($sessions as $s) {
                                             <?php endif; ?>
                                         </span>
                                     <?php endif; ?>
-                                    <time class="field-hint"><?= $e(substr((string) $s['opened_at'], 11, 5)) ?> UTC</time>
+                                    <time class="field-hint" datetime="<?= $e((string) $s['opened_at']) ?>" data-utc="<?= $e((string) $s['opened_at']) ?>"><?= $e(substr((string) $s['opened_at'], 11, 5)) ?> UTC</time>
                                 </div>
                             </div>
 
                             <div class="history-session-actions">
                                 <a href="<?= $e($readHref) ?>" class="btn btn-outline btn-sm">Resume</a>
-                                <form method="post" action="/history/<?= $e((string) $s['id']) ?>/delete" class="inline-form">
+                                <form method="post" action="/history/<?= $e((string) $s['id']) ?>/delete" class="inline-form"
+                                      data-confirm-title="Remove Reading Session?" data-confirm-message="Delete this session from your reading history?" data-confirm-accept="Remove">
                                     <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                                     <input type="hidden" name="return_to" value="<?= $e($returnUrl) ?>">
                                     <button type="submit" class="btn btn-ghost btn-sm" aria-label="Remove reading session" title="Remove session">
@@ -152,4 +153,33 @@ foreach ($sessions as $s) {
             </section>
         <?php endforeach; ?>
     </div>
+
+    <?php if (($totalPages ?? 1) > 1): ?>
+        <?php
+        $pg = (int) ($page ?? 1);
+        $tp = (int) ($totalPages ?? 1);
+        $histPageUrl = static function (int $target) use ($filterBook): string {
+            $p = [];
+            if ($filterBook !== null) {
+                $p['book'] = (string) $filterBook['id'];
+            }
+            if ($target > 1) {
+                $p['page'] = (string) $target;
+            }
+            $qs = http_build_query($p);
+            return '/history' . ($qs !== '' ? '?' . $qs : '');
+        };
+        ?>
+        <nav class="pagination-bar" aria-label="Reading history pagination">
+            <span class="pagination-info">Page <?= $e((string) $pg) ?> of <?= $e((string) $tp) ?> (<?= $e((string) ($totalSessions ?? count($sessions))) ?> sessions)</span>
+            <div class="pagination-actions">
+                <?php if ($pg > 1): ?>
+                    <a href="<?= $e($histPageUrl($pg - 1)) ?>" class="btn btn-outline btn-sm">&larr; Newer</a>
+                <?php endif; ?>
+                <?php if ($pg < $tp): ?>
+                    <a href="<?= $e($histPageUrl($pg + 1)) ?>" class="btn btn-outline btn-sm">Older &rarr;</a>
+                <?php endif; ?>
+            </div>
+        </nav>
+    <?php endif; ?>
 <?php endif; ?>

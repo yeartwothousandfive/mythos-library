@@ -48,7 +48,10 @@ final class Request
         $this->files = $files;
     }
 
-    public static function fromGlobals(): self
+    /**
+     * @param list<string>|null $trustedProxies Optional list of trusted proxy IPs/CIDRs (defaults to RFC1918 + loopback)
+     */
+    public static function fromGlobals(?array $trustedProxies = null, bool $trustCloudflare = false): self
     {
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
@@ -71,35 +74,50 @@ final class Request
             $headers['content-length'] = $_SERVER['CONTENT_LENGTH'];
         }
 
+        $remoteAddr = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        $fromTrustedProxy = self::isTrustedProxy($remoteAddr, $proxies);
+
         $isHttps = (
             (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
-            (strtolower($headers['x-forwarded-proto'] ?? '') === 'https')
+            ($fromTrustedProxy && strtolower($headers['x-forwarded-proto'] ?? '') === 'https')
         );
 
-        $clientIp = self::extractClientIp(
-            (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
-            $headers
-        );
+        $clientIp = self::extractClientIp($remoteAddr, $headers, $proxies, $trustCloudflare);
 
         return new self($method, $path, $_GET, $_POST, $headers, $clientIp, $isHttps, null, $_FILES);
     }
 
     /**
      * Resolves the client IP safely behind Render / Cloudflare reverse proxies.
-     * Prefers Cloudflare/Render edge headers, otherwise selects the rightmost valid public IP
-     * appended by trusted proxies (resistant to client-spoofed leftmost X-Forwarded-For values).
+     * Forwarded headers are ONLY honored when `$remoteAddr` matches `$trustedProxies`
+     * (blocking direct-connection IP spoofing). Cloudflare headers are only trusted when
+     * explicitly enabled via `TRUST_CLOUDFLARE_HEADERS=true`.
      *
      * @param array<string, string> $headers Lowercased header map
+     * @param list<string>|null $trustedProxies
      */
-    public static function extractClientIp(string $remoteAddr, array $headers): string
-    {
+    public static function extractClientIp(
+        string $remoteAddr,
+        array $headers,
+        ?array $trustedProxies = null,
+        bool $trustCloudflare = true
+    ): string {
         $remoteAddr = trim($remoteAddr) !== '' ? trim($remoteAddr) : '127.0.0.1';
+        $validRemote = filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '127.0.0.1';
 
-        foreach (['cf-connecting-ip', 'true-client-ip'] as $edgeHeader) {
-            if (!empty($headers[$edgeHeader])) {
-                $candidate = trim($headers[$edgeHeader]);
-                if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-                    return $candidate;
+        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        if (!self::isTrustedProxy($validRemote, $proxies)) {
+            return $validRemote;
+        }
+
+        if ($trustCloudflare) {
+            foreach (['cf-connecting-ip', 'true-client-ip'] as $edgeHeader) {
+                if (!empty($headers[$edgeHeader])) {
+                    $candidate = trim($headers[$edgeHeader]);
+                    if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
+                        return $candidate;
+                    }
                 }
             }
         }
@@ -123,7 +141,63 @@ final class Request
             }
         }
 
-        return filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '127.0.0.1';
+        return $validRemote;
+    }
+
+    /**
+     * Checks whether `$ip` matches any IP, CIDR block, or `*` wildcard in `$trustedProxies`.
+     *
+     * @param list<string> $trustedProxies
+     */
+    public static function isTrustedProxy(string $ip, array $trustedProxies): bool
+    {
+        if ($trustedProxies === [] || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+
+        foreach ($trustedProxies as $rule) {
+            $rule = trim($rule);
+            if ($rule === '*') {
+                return true;
+            }
+            if (!str_contains($rule, '/')) {
+                if (strcasecmp($ip, $rule) === 0) {
+                    return true;
+                }
+                continue;
+            }
+
+            [$subnet, $bitsRaw] = explode('/', $rule, 2);
+            if (!ctype_digit($bitsRaw)) {
+                continue;
+            }
+            $ipBin = @inet_pton($ip);
+            $subnetBin = @inet_pton($subnet);
+            if ($ipBin === false || $subnetBin === false || strlen($ipBin) !== strlen($subnetBin)) {
+                continue;
+            }
+
+            $bits = (int) $bitsRaw;
+            $maxBits = strlen($ipBin) * 8;
+            if ($bits < 0 || $bits > $maxBits) {
+                continue;
+            }
+
+            $fullBytes = intdiv($bits, 8);
+            $remBits = $bits % 8;
+            if ($fullBytes > 0 && substr($ipBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
+                continue;
+            }
+            if ($remBits > 0) {
+                $mask = (0xFF << (8 - $remBits)) & 0xFF;
+                if ((ord($ipBin[$fullBytes]) & $mask) !== (ord($subnetBin[$fullBytes]) & $mask)) {
+                    continue;
+                }
+            }
+            return true;
+        }
+
+        return false;
     }
 
     public function method(): string

@@ -247,14 +247,19 @@ final class TelegramBotService
     }
 
     /**
-     * Scrubs the raw bot token from any error string before logging or displaying.
+     * Scrubs the raw and URL-encoded bot token from any error string before logging or displaying.
      */
     public static function maskToken(string $message, string $botToken): string
     {
         if ($botToken === '') {
             return $message;
         }
-        return str_replace($botToken, '[REDACTED_BOT_TOKEN]', $message);
+        $masked = str_replace($botToken, '[REDACTED_BOT_TOKEN]', $message);
+        $encoded = rawurlencode($botToken);
+        if ($encoded !== $botToken) {
+            $masked = str_ireplace($encoded, '[REDACTED_BOT_TOKEN]', $masked);
+        }
+        return $masked;
     }
 
     /**
@@ -335,7 +340,9 @@ final class TelegramBotService
                 'body' => is_string($body) ? $body : '',
             ];
         } finally {
-            curl_close($ch);
+            if (PHP_VERSION_ID < 80500) {
+                curl_close($ch);
+            }
         }
     }
 
@@ -404,7 +411,9 @@ final class TelegramBotService
 
             return $written;
         } finally {
-            curl_close($ch);
+            if (PHP_VERSION_ID < 80500) {
+                curl_close($ch);
+            }
             fclose($fp);
         }
     }

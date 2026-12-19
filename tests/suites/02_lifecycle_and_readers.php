@@ -44,7 +44,7 @@ return static function (array &$state): void {
     echo "\n7. RateLimiter, Router guards & Phase 2 E2E book lifecycle\n";
 
     // Route security policy audit (ensures App::boot() keeps auth & CSRF locked down by default)
-    $publicAllowlist = ['/', '/login', '/logout', '/lock', '/health', '/webhook/telegram'];
+    $publicAllowlist = ['/', '/login', '/logout', '/lock', '/health', '/health/ready', '/webhook/telegram'];
     $csrfOptOutAllowlist = ['/login', '/logout', '/lock', '/webhook/telegram', '/share-target', '/api/local-storage/upload'];
     $unexpectedPublic = [];
     $unexpectedNoCsrf = [];

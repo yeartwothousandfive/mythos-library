@@ -8,6 +8,7 @@ use Mythos\Config\Config;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
 use Mythos\Core\Flash;
+use Mythos\Core\Migrator;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
@@ -16,16 +17,20 @@ use Mythos\Repositories\OrganizationRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Repositories\SmartShelfRepository;
 use Mythos\Services\FileValidator;
+use PDO;
 use Throwable;
 
-final class LibraryController
+final class LibraryController extends BaseController
 {
+    public const BOOKS_PER_PAGE = 48;
+
     private Config $config;
     private BookRepository $books;
     private View $view;
     private ?ReadingRepository $reading;
     private ?OrganizationRepository $org;
     private ?SmartShelfRepository $smartShelves;
+    private ?PDO $pdo;
 
     public function __construct(
         Config $config,
@@ -33,11 +38,13 @@ final class LibraryController
         View $view,
         ?ReadingRepository $reading = null,
         ?OrganizationRepository $org = null,
-        ?SmartShelfRepository $smartShelves = null
+        ?SmartShelfRepository $smartShelves = null,
+        ?PDO $pdo = null
     ) {
         $this->reading = $reading;
         $this->org = $org;
         $this->smartShelves = $smartShelves;
+        $this->pdo = $pdo;
         $this->config = $config;
         $this->books = $books;
         $this->view = $view;
@@ -58,15 +65,24 @@ final class LibraryController
             ? BookRepository::normalizeSort($querySort)
             : BookRepository::normalizeSort($this->books->getSetting('bookshelf_sort', 'date_added_desc'));
 
-        // Parse & sanitize all Phase 4 search/filter query parameters
+        // Parse & sanitize all Phase 4 search/filter query parameters + pagination
         $filters = $this->parseFilters($request);
         $hasActiveFilters = $this->hasAnyFilter($filters);
+        $requestedPage = $this->parsePage($request->query('page'));
+        $perPage = self::BOOKS_PER_PAGE;
 
         $bookList = [];
         $totalBookCount = 0;
+        $matchedBookCount = 0;
+        $totalPages = 1;
+        $page = 1;
         try {
             $totalBookCount = $this->books->countBooks();
-            $bookList = $this->books->queryBooks($filters, $sort);
+            $matchedBookCount = $hasActiveFilters ? $this->books->countQueryBooks($filters) : $totalBookCount;
+            $totalPages = max(1, (int) ceil($matchedBookCount / $perPage));
+            $page = min($requestedPage, $totalPages);
+            $offset = ($page - 1) * $perPage;
+            $bookList = $this->books->queryBooks($filters, $sort, $perPage, $offset);
         } catch (Throwable $e) {
             error_log('[Mythos Library Index] ' . $e->getMessage());
         }
@@ -96,7 +112,7 @@ final class LibraryController
         if ($this->reading !== null) {
             try {
                 $progressByBook = $this->reading->latestPercentByBook();
-                if (!$hasActiveFilters) {
+                if (!$hasActiveFilters && $page === 1) {
                     $continueReading = $this->reading->continueReading(8);
                 }
             } catch (Throwable $e) {
@@ -113,12 +129,23 @@ final class LibraryController
             }
         }
 
+        // Reuse series names already fetched by filterFacets() to avoid a duplicate DB query
         $seriesNames = [];
-        try {
-            $seriesNames = $this->books->listSeriesNames();
-        } catch (Throwable) {
-            $seriesNames = [];
+        if (!empty($facets['series'])) {
+            foreach ($facets['series'] as $s) {
+                if (isset($s['name'])) {
+                    $seriesNames[] = (string) $s['name'];
+                }
+            }
+        } else {
+            try {
+                $seriesNames = $this->books->listSeriesNames();
+            } catch (Throwable) {
+                $seriesNames = [];
+            }
         }
+
+        $currentQueryString = $this->buildQueryString($filters, $querySort !== null && $querySort !== '' ? $sort : null);
 
         $html = $this->view->render('library/index', [
             'pageTitle' => 'Bookshelf — Mythos Library',
@@ -128,8 +155,11 @@ final class LibraryController
             'flashes' => Flash::consume(),
             'extraScripts' => ['/assets/js/library.js'],
             'books' => $bookList,
-            'bookCount' => count($bookList),
+            'bookCount' => $matchedBookCount,
             'totalBookCount' => $totalBookCount,
+            'page' => $page,
+            'totalPages' => $totalPages,
+            'perPage' => $perPage,
             'viewMode' => $viewMode,
             'currentSort' => $sort,
             'sortOptions' => BookRepository::SORT_OPTIONS,
@@ -140,7 +170,7 @@ final class LibraryController
             'facets' => $facets,
             'smartShelves' => $smartShelfLinks,
             'seriesNames' => $seriesNames,
-            'currentQueryString' => $this->buildQueryString($filters, $querySort !== null && $querySort !== '' ? $sort : null),
+            'currentQueryString' => $currentQueryString,
             'progressByBook' => $progressByBook,
             'continueReading' => $continueReading,
         ], 'layouts/base');
@@ -172,12 +202,49 @@ final class LibraryController
     }
 
     /**
-     * Public minimal health check for Render zero-downtime deploys.
+     * Public minimal liveness check for Render / Docker zero-downtime deploys.
      * Exposes no internal state, version numbers, or secrets.
      */
     public function health(Request $request): Response
     {
         return Response::json(['status' => 'ok'], 200);
+    }
+
+    /**
+     * Public readiness probe (`GET /health/ready`): verifies DB connectivity,
+     * migration parity, and required production configuration without exposing secrets.
+     */
+    public function ready(Request $request): Response
+    {
+        $dbOk = false;
+        $migrationsOk = true;
+
+        if ($this->pdo !== null) {
+            try {
+                $stmt = $this->pdo->query('SELECT 1');
+                $dbOk = $stmt !== false && (int) $stmt->fetchColumn() === 1;
+                if ($dbOk && (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+                    $pending = Migrator::pendingMigrations($this->pdo, $this->config->rootDir() . '/database/migrations');
+                    $migrationsOk = $pending === [];
+                }
+            } catch (Throwable) {
+                $dbOk = false;
+            }
+        }
+
+        $configOk = !$this->config->isProduction()
+            || ($this->config->isStrongAppKey() && $this->config->pinHash() !== null);
+
+        $ready = $dbOk && $migrationsOk && $configOk;
+
+        return Response::json([
+            'status' => $ready ? 'ready' : 'degraded',
+            'checks' => [
+                'database' => $dbOk ? 'ok' : 'fail',
+                'migrations' => $migrationsOk ? 'ok' : 'pending',
+                'config' => $configOk ? 'ok' : 'fail',
+            ],
+        ], $ready ? 200 : 503);
     }
 
     /**

@@ -97,34 +97,100 @@ final class ReadingRepository
             return ['ok' => false, 'conflict' => false, 'updated_at' => null, 'server_progress' => null];
         }
 
-        if (!$force && $baseUpdatedAt !== null && trim($baseUpdatedAt) !== '') {
-            $current = $this->progressForBookFormat($bookId, $format);
-            if ($current !== null) {
-                $serverUpdated = (string) ($current['updated_at'] ?? '');
-                $serverTs = strtotime($serverUpdated . ' UTC');
-                $baseTs = strtotime(trim($baseUpdatedAt) . ' UTC');
-                if ($serverTs !== false && $baseTs !== false && $serverTs > $baseTs) {
-                    return [
-                        'ok' => false,
-                        'conflict' => true,
-                        'updated_at' => $serverUpdated,
-                        'server_progress' => $current,
-                    ];
+        $startedTx = !$this->pdo->inTransaction();
+        if ($startedTx) {
+            $this->pdo->beginTransaction();
+        }
+
+        try {
+            if (!$force && $baseUpdatedAt !== null && trim($baseUpdatedAt) !== '') {
+                $current = $this->progressForBookFormatLocked($bookId, $format);
+                if ($current !== null) {
+                    $serverUpdated = (string) ($current['updated_at'] ?? '');
+                    $serverTs = self::parseUtcTimestamp($serverUpdated);
+                    $baseTs = self::parseUtcTimestamp($baseUpdatedAt);
+                    if ($serverTs !== null && $baseTs !== null && $serverTs > $baseTs) {
+                        if ($startedTx && $this->pdo->inTransaction()) {
+                            $this->pdo->commit();
+                        }
+                        return [
+                            'ok' => false,
+                            'conflict' => true,
+                            'updated_at' => $serverUpdated,
+                            'server_progress' => $current,
+                        ];
+                    }
                 }
             }
-        }
 
-        $saved = $this->saveProgress($bookId, $fileId, $format, $position, $locationLabel, $percent);
-        if (!$saved) {
-            return ['ok' => false, 'conflict' => false, 'updated_at' => null, 'server_progress' => null];
-        }
+            $saved = $this->saveProgress($bookId, $fileId, $format, $position, $locationLabel, $percent);
+            if (!$saved) {
+                if ($startedTx && $this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+                return ['ok' => false, 'conflict' => false, 'updated_at' => null, 'server_progress' => null];
+            }
 
-        $latest = $this->progressForBookFormat($bookId, $format);
+            $latest = $this->progressForBookFormat($bookId, $format);
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->commit();
+            }
+
+            return [
+                'ok' => true,
+                'conflict' => false,
+                'updated_at' => $latest !== null ? (string) ($latest['updated_at'] ?? gmdate('Y-m-d H:i:s')) : gmdate('Y-m-d H:i:s'),
+                'server_progress' => $latest,
+            ];
+        } catch (Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Parses either `YYYY-MM-DD HH:MM:SS` (UTC) or ISO-8601 (`...Z` / `+00:00`) timestamps cleanly.
+     */
+    private static function parseUtcTimestamp(string $raw): ?int
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+        try {
+            $dt = new \DateTimeImmutable($trimmed, new \DateTimeZone('UTC'));
+            return $dt->getTimestamp();
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function progressForBookFormatLocked(int $bookId, string $format): ?array
+    {
+        $isMysql = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
+        $sql = 'SELECT id, book_id, book_file_id, format, position_json, location_label, progress_percent, updated_at
+                FROM `reading_progress`
+                WHERE book_id = :book_id AND format = :format
+                LIMIT 1' . ($isMysql ? ' FOR UPDATE' : '');
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute([':book_id' => $bookId, ':format' => $format]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return null;
+        }
+        $position = json_decode((string) $row['position_json'], true);
         return [
-            'ok' => true,
-            'conflict' => false,
-            'updated_at' => $latest !== null ? (string) ($latest['updated_at'] ?? gmdate('Y-m-d H:i:s')) : gmdate('Y-m-d H:i:s'),
-            'server_progress' => $latest,
+            'book_file_id' => $row['book_file_id'] !== null ? (int) $row['book_file_id'] : null,
+            'format' => (string) $row['format'],
+            'position' => is_array($position) ? $position : null,
+            'location_label' => $row['location_label'] !== null ? (string) $row['location_label'] : null,
+            'progress_percent' => $row['progress_percent'] !== null ? (float) $row['progress_percent'] : null,
+            'updated_at' => (string) $row['updated_at'],
         ];
     }
 
@@ -197,12 +263,15 @@ final class ReadingRepository
                      VALUES (:book_id, :file_id, :format, :position, :label, :percent, :now)'
                 );
                 $insert->execute($params);
-            } catch (Throwable) {
+            } catch (\PDOException $e) {
+                if ((string) $e->getCode() !== '23000') {
+                    throw $e;
+                }
                 // Two saves raced on the unique (book_id, format) key: the row exists now, so update it.
                 $existing->execute([':book_id' => $bookId, ':format' => $format]);
                 $racedId = $existing->fetchColumn();
                 if ($racedId === false) {
-                    return false;
+                    throw $e;
                 }
                 $update($this->pdo, (int) $racedId, $params);
             }

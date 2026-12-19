@@ -74,16 +74,23 @@
         }
     }
 
+    let heartbeatTimer = null;
+
     function clearIdleTimer() {
         if (idleTimer !== null) {
             window.clearTimeout(idleTimer);
             idleTimer = null;
+        }
+        if (heartbeatTimer !== null && isLocked) {
+            window.clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
         }
     }
 
     function showCurtain() {
         if (curtain) {
             curtain.hidden = false;
+            curtain.setAttribute('aria-hidden', 'false');
         }
     }
 
@@ -440,5 +447,5 @@
     }
 
     scheduleIdleTimer();
-    window.setInterval(sendHeartbeat, heartbeatMs);
+    heartbeatTimer = window.setInterval(sendHeartbeat, heartbeatMs);
 })();

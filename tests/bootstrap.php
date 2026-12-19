@@ -192,6 +192,8 @@ function createTestPdo(string $rootDir): ?PDO
     $pdo->exec('CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, title TEXT NULL, body TEXT NOT NULL, position_json TEXT NULL, location_label TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
     $pdo->exec('CREATE TABLE highlights (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, selected_text TEXT NOT NULL, color TEXT NOT NULL DEFAULT "amber", note TEXT NULL, position_json TEXT NOT NULL, location_label TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
     $pdo->exec('CREATE TABLE reading_history (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, book_file_id INTEGER NULL, format TEXT NULL, opened_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, ended_at TEXT NULL, duration_seconds INTEGER NOT NULL DEFAULT 0, progress_start REAL NULL, progress_end REAL NULL)');
+    $pdo->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, event_type TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT "ok", ip_hash TEXT NULL, request_id TEXT NULL, target TEXT NULL, details_json TEXT NULL)');
+    $pdo->exec('CREATE TABLE rate_limits (bucket_key TEXT PRIMARY KEY, window_started_at INTEGER NOT NULL, hit_count INTEGER NOT NULL DEFAULT 1, expires_at INTEGER NOT NULL)');
 
     return $pdo;
 }

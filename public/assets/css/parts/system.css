@@ -70,7 +70,9 @@
     gap: 0.7rem;
 }
 
-.status-pill {
+.status-pill-pass,
+.status-pill-warn,
+.status-pill-fail {
     display: inline-flex;
     align-items: center;
     padding: 0.2rem 0.62rem;

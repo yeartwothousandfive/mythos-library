@@ -86,9 +86,11 @@ final class App
         $metadataLookup = $overrides['metadataLookup'] ?? null;
         $backupService = $overrides['backupService'] ?? null;
         $preflightService = $overrides['preflightService'] ?? null;
+        $rateLimiter = $overrides['rateLimiter'] ?? new RateLimiter($pdo, $config->appKey());
+        $auditLogger = $overrides['auditLogger'] ?? new AuditLogger($pdo, $config->appKey());
 
-        $authController = new AuthController($config, $auth, $view);
-        $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository, $smartShelfRepository);
+        $authController = new AuthController($config, $auth, $view, $auditLogger);
+        $libraryController = new LibraryController($config, $bookRepository, $view, $readingRepository, $orgRepository, $smartShelfRepository, $pdo);
         $bookController = new BookController(
             $config,
             $bookRepository,
@@ -98,17 +100,20 @@ final class App
             $orgRepository,
             $annotationRepository,
             $statsRepository,
-            $metadataLookup
+            $metadataLookup,
+            $auditLogger,
+            $rateLimiter
         );
-        $uploadController = new UploadController($config, $bookRepository, $storage);
+        $uploadController = new UploadController($config, $bookRepository, $storage, $rateLimiter);
         $readerController = new ReaderController($config, $bookRepository, $readingRepository, $storage, $view, $annotationRepository);
         $orgController = new OrganizationController($config, $bookRepository, $orgRepository, $view, $readingRepository, $smartShelfRepository);
         $annotationController = new AnnotationController($config, $bookRepository, $annotationRepository, $view);
         $statsController = new StatsController($config, $bookRepository, $statsRepository, $view);
-        $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view, $backupService, $preflightService, $telegramService);
-        $telegramController = new TelegramController($config, $bookRepository, $storage, $telegramService);
+        $systemController = new SystemController($config, $pdo, $auth, $bookRepository, $storage, $view, $backupService, $preflightService, $telegramService, $auditLogger, $rateLimiter);
+        $telegramController = new TelegramController($config, $bookRepository, $storage, $telegramService, $rateLimiter, $auditLogger);
 
         $router = new Router();
+        $router->setAuditLogger($auditLogger);
 
         // Public routes (authentication, health & stateless webhook)
         // AuthController handles CSRF with custom lock-screen/beacon responses on /login, /logout, /lock
@@ -117,6 +122,7 @@ final class App
         $router->post('/logout', [$authController, 'logout'], requireAuth: false, requireCsrf: false);
         $router->post('/lock', [$authController, 'lockBeacon'], requireAuth: false, requireCsrf: false);
         $router->get('/health', [$libraryController, 'health'], requireAuth: false);
+        $router->get('/health/ready', [$libraryController, 'ready'], requireAuth: false);
         $router->post('/webhook/telegram', [$telegramController, 'webhook'], requireAuth: false, requireCsrf: false);
 
         // Private authenticated routes (server-enforced auth + router-enforced CSRF on POST/PUT)
@@ -231,6 +237,7 @@ final class App
         $router->post('/system/telegram/status', [$systemController, 'telegramStatus'], requireAuth: true);
         $router->post('/system/telegram/register', [$systemController, 'telegramRegisterWebhook'], requireAuth: true);
         $router->post('/system/telegram/remove', [$systemController, 'telegramRemoveWebhook'], requireAuth: true);
+        $router->post('/system/library/erase', [$systemController, 'eraseLibrary'], requireAuth: true);
 
         return [
             'router' => $router,

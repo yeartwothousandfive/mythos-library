@@ -3,19 +3,15 @@ set -euo pipefail
 
 # Render sets $PORT dynamically (commonly 10000). Default to 8080 locally.
 PORT="${PORT:-8080}"
-
-# Idempotent port update so container restarts always bind cleanly to $PORT
-sed -i -E "s/^Listen [0-9]+/Listen ${PORT}/" /etc/apache2/ports.conf
-sed -i -E "s/<VirtualHost \*:[0-9]+>/<VirtualHost *:${PORT}>/" /etc/apache2/sites-available/000-default.conf
-
-# Run idempotent migrations automatically in production (or whenever AUTO_MIGRATE=true)
-APP_ENV_LOWER="$(printf '%s' "${APP_ENV:-production}" | tr '[:upper:]' '[:lower:]')"
-DEFAULT_AUTO_MIGRATE="false"
-if [[ "${APP_ENV_LOWER}" == "production" ]]; then
-    DEFAULT_AUTO_MIGRATE="true"
+if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1024 || PORT > 65535 )); then
+    echo "[mythos] Invalid PORT '${PORT}'; must be an unprivileged numeric port (1024-65535)." >&2
+    exit 1
 fi
-AUTO_MIGRATE_LOWER="$(printf '%s' "${AUTO_MIGRATE:-${DEFAULT_AUTO_MIGRATE}}" | tr '[:upper:]' '[:lower:]')"
-if [[ "${AUTO_MIGRATE_LOWER}" == "true" || "${AUTO_MIGRATE_LOWER}" == "1" || "${AUTO_MIGRATE_LOWER}" == "yes" ]]; then
+export PORT
+
+# Run idempotent migrations automatically only when explicitly enabled (matches Config::autoMigrate() and render.yaml)
+AUTO_MIGRATE_LOWER="$(printf '%s' "${AUTO_MIGRATE:-false}" | tr '[:upper:]' '[:lower:]')"
+if [[ "${AUTO_MIGRATE_LOWER}" == "true" || "${AUTO_MIGRATE_LOWER}" == "1" || "${AUTO_MIGRATE_LOWER}" == "yes" || "${AUTO_MIGRATE_LOWER}" == "on" ]]; then
     if [[ -n "${DB_HOST:-}" ]]; then
         echo "[mythos] Running idempotent database migrations..."
         php /var/www/html/bin/migrate.php

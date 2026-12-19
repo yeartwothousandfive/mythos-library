@@ -46,22 +46,36 @@ function openOfflineDb() {
     });
 }
 
+const MAX_SHARED_FILES = 10;
+const MAX_SHARED_FILE_BYTES = 200 * 1024 * 1024;
+const ALLOWED_SHARE_EXTS = new Set(['epub', 'pdf', 'cbz', 'cbr', 'mobi', 'txt']);
+
+function isAllowedSharedFile(file) {
+    if (!file || typeof file.size !== 'number' || file.size <= 0 || file.size > MAX_SHARED_FILE_BYTES) {
+        return false;
+    }
+    const name = typeof file.name === 'string' ? file.name : '';
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    return ext !== '' && ALLOWED_SHARE_EXTS.has(ext);
+}
+
 async function stashSharedFiles(files) {
     if (!files || files.length === 0) return;
+    const accepted = files.filter(isAllowedSharedFile).slice(0, MAX_SHARED_FILES);
+    if (accepted.length === 0) return;
     const db = await openOfflineDb();
     await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_SHARE, 'readwrite');
         const store = tx.objectStore(STORE_SHARE);
         store.clear();
-        for (const file of files) {
-            if (file && typeof file.size === 'number' && file.size > 0) {
-                store.add({
-                    file,
-                    name: file.name || 'shared-book',
-                    type: file.type || 'application/octet-stream',
-                    sharedAt: Date.now(),
-                });
-            }
+        for (const file of accepted) {
+            store.add({
+                file,
+                name: file.name || 'shared-book',
+                type: file.type || 'application/octet-stream',
+                sharedAt: Date.now(),
+            });
         }
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);

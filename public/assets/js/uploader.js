@@ -201,6 +201,7 @@
                 wasmUrl: '/assets/vendor/pdfjs/wasm/',
                 iccUrl: '/assets/vendor/pdfjs/iccs/',
                 useSystemFonts: true,
+                isEvalSupported: false,
             });
             const pdf = await loadingTask.promise;
             const page = await pdf.getPage(1);
@@ -576,6 +577,7 @@
 
                 if (isSingle && successCount === 1 && lastRedirect) {
                     window.setTimeout(() => {
+                        window.__mythosMarkInternalNavigation?.();
                         window.location.href = lastRedirect;
                     }, 600);
                 } else if (successCount > 0) {
@@ -583,6 +585,7 @@
                     const anyErrors = queuedFiles.some((q) => q.state === 'error');
                     if (!anyErrors) {
                         window.setTimeout(() => {
+                            window.__mythosMarkInternalNavigation?.();
                             window.location.reload();
                         }, 900);
                     }
@@ -689,6 +692,7 @@
                     attachStatus.className = 'attach-status is-done';
                     attachStatus.textContent = 'Format attached! Reloading…';
                     window.setTimeout(() => {
+                        window.__mythosMarkInternalNavigation?.();
                         window.location.reload();
                     }, 500);
                 } catch (err) {

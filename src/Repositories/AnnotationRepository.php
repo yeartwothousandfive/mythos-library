@@ -302,17 +302,22 @@ final class AnnotationRepository
     /**
      * @return array<string, mixed>|null
      */
-    public function updateHighlight(int $bookId, int $highlightId, ?string $color, ?string $note): ?array
-    {
+    public function updateHighlight(
+        int $bookId,
+        int $highlightId,
+        ?string $color,
+        ?string $note,
+        bool $updateNote = true
+    ): ?array {
         $existing = $this->findHighlight($bookId, $highlightId);
         if ($existing === null) {
             return null;
         }
 
         $cleanColor = $color !== null ? self::sanitizeColor($color) : (string) $existing['color'];
-        $cleanNote = ($note !== null && trim($note) !== '')
-            ? mb_substr(trim($note), 0, self::MAX_NOTE_CHARS)
-            : null;
+        $cleanNote = $updateNote
+            ? (($note !== null && trim($note) !== '') ? mb_substr(trim($note), 0, self::MAX_NOTE_CHARS) : null)
+            : ($existing['note'] !== null ? (string) $existing['note'] : null);
         $now = gmdate('Y-m-d H:i:s');
 
         $stmt = $this->pdo->prepare(

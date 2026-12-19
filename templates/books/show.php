@@ -119,7 +119,7 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                         <?= Icons::svg('cloud-download', 'icon icon-sm') ?>
                         <span data-offline-label>Pin Offline</span>
                     </button>
-                    <p id="offline-pin-status" class="field-hint offline-pin-status" hidden></p>
+                    <p id="offline-pin-status" class="field-hint offline-pin-status" role="status" aria-live="polite" hidden></p>
                 <?php endif; ?>
             <?php endif; ?>
             <a href="/books/<?= $e((string) $bookId) ?>/edit" class="btn btn-ghost btn-full">Edit Details &amp; Cover</a>
@@ -414,7 +414,8 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                                 <?php endif; ?>
 
                                 <?php if (count($files) > 1): ?>
-                                    <form method="post" action="/books/<?= $e((string) $bookId) ?>/files/<?= $e((string) $file['id']) ?>/delete" class="inline-form">
+                                    <form method="post" action="/books/<?= $e((string) $bookId) ?>/files/<?= $e((string) $file['id']) ?>/delete" class="inline-form"
+                                          data-confirm-title="Remove Attached File?" data-confirm-message="Permanently delete this file from cloud storage?" data-confirm-accept="Remove">
                                         <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                                         <button type="submit" class="btn btn-danger-outline btn-sm">Remove</button>
                                     </form>
@@ -436,6 +437,7 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                     <p class="field-hint">Keep multiple editions or formats (e.g., EPUB + PDF) under the same book entry.</p>
                     <div class="attach-row">
                         <!-- Omit accept attribute so mobile OS file pickers don't grey out .cbz/.cbr/.mobi files; validated in uploader.js & UploadController -->
+                        <label for="attach-file-input" class="sr-only">Choose book file to attach</label>
                         <input type="file"
                                id="attach-file-input"
                                class="file-input-inline">
@@ -443,7 +445,7 @@ $hasProgress = $readPercent !== null && (float) $readPercent > 0.0;
                             Upload Format
                         </button>
                     </div>
-                    <div id="attach-status" class="attach-status" hidden></div>
+                    <div id="attach-status" class="attach-status" role="status" aria-live="polite" hidden></div>
                 </div>
             <?php endif; ?>
         </section>

@@ -256,6 +256,50 @@ final class R2Storage implements StorageInterface
         }
     }
 
+    public function putObjectFromFile(string $key, string $localPath, string $contentType): void
+    {
+        $this->assertConfigured();
+
+        if (!is_file($localPath) || !is_readable($localPath)) {
+            throw new RuntimeException('Source file for R2 upload is missing or unreadable.');
+        }
+
+        $size = filesize($localPath);
+        if ($size === false) {
+            throw new RuntimeException('Unable to determine file size for R2 upload.');
+        }
+
+        $payloadHash = hash_file('sha256', $localPath);
+        if (!is_string($payloadHash)) {
+            throw new RuntimeException('Unable to compute SHA-256 hash for R2 upload.');
+        }
+
+        $fp = fopen($localPath, 'rb');
+        if ($fp === false) {
+            throw new RuntimeException('Unable to open file for R2 streaming upload.');
+        }
+
+        try {
+            $result = $this->signedRequest(
+                'PUT',
+                $key,
+                '',
+                ['content-type' => $contentType],
+                null,
+                [],
+                $fp,
+                (int) $size,
+                $payloadHash
+            );
+        } finally {
+            fclose($fp);
+        }
+
+        if ($result['status'] < 200 || $result['status'] >= 300) {
+            throw new RuntimeException(self::formatHttpError('R2 PUT', $result['status'], $result['body']));
+        }
+    }
+
     public function deleteObject(string $key): bool
     {
         $this->assertConfigured();
@@ -437,7 +481,10 @@ final class R2Storage implements StorageInterface
         string $body = '',
         array $extraHeaders = [],
         $outputFileHandle = null,
-        array $queryParams = []
+        array $queryParams = [],
+        $inputFileHandle = null,
+        ?int $inputFileSize = null,
+        ?string $precomputedPayloadHash = null
     ): array {
         if (!function_exists('curl_init')) {
             throw new RuntimeException('PHP cURL extension is required for Cloudflare R2 storage.');
@@ -447,7 +494,7 @@ final class R2Storage implements StorageInterface
         $amzDate = gmdate('Ymd\THis\Z', $timestamp);
         $dateStamp = gmdate('Ymd', $timestamp);
         $credentialScope = "{$dateStamp}/" . self::REGION . '/' . self::SERVICE . '/aws4_request';
-        $payloadHash = hash('sha256', $body);
+        $payloadHash = $precomputedPayloadHash ?? hash('sha256', $body);
 
         $canonicalUri = $this->canonicalUri($key);
         $canonicalQuery = $queryParams !== [] ? self::buildCanonicalQuery($queryParams) : '';
@@ -521,7 +568,13 @@ final class R2Storage implements StorageInterface
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         }
 
-        if ($body !== '' || strtoupper($method) === 'PUT') {
+        if ($inputFileHandle !== null) {
+            curl_setopt($ch, CURLOPT_UPLOAD, true);
+            curl_setopt($ch, CURLOPT_INFILE, $inputFileHandle);
+            if ($inputFileSize !== null) {
+                curl_setopt($ch, CURLOPT_INFILESIZE, $inputFileSize);
+            }
+        } elseif ($body !== '' || strtoupper($method) === 'PUT') {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         }
 

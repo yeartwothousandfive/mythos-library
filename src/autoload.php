@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+// Enforce consistent UTC across Docker, local PHP dev server, and CLI tools
+date_default_timezone_set('UTC');
+
 $composerAutoload = dirname(__DIR__) . '/vendor/autoload.php';
 if (is_file($composerAutoload)) {
     require_once $composerAutoload;

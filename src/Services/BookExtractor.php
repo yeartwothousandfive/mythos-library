@@ -269,8 +269,9 @@ final class BookExtractor
         try {
             $imageEntries = [];
             $comicInfoEntry = null;
+            $maxEntries = min($zip->numFiles, 10000);
 
-            for ($i = 0; $i < $zip->numFiles; $i++) {
+            for ($i = 0; $i < $maxEntries; $i++) {
                 $stat = $zip->statIndex($i);
                 if (!is_array($stat) || empty($stat['name'])) {
                     continue;
@@ -304,7 +305,10 @@ final class BookExtractor
                     $result['series_name'] = self::cleanText((string) ($xml->Series ?? ''), 255);
                     $numStr = trim((string) ($xml->Number ?? ''));
                     if ($numStr !== '' && is_numeric($numStr)) {
-                        $result['series_volume'] = (float) $numStr;
+                        $vol = (float) $numStr;
+                        if (is_finite($vol) && $vol > 0 && $vol <= 999999.99) {
+                            $result['series_volume'] = round($vol, 2);
+                        }
                     }
                     $result['description'] = self::cleanText((string) ($xml->Summary ?? ''), 10000);
                     $result['publisher'] = self::cleanText((string) ($xml->Publisher ?? ''), 255);
@@ -373,7 +377,10 @@ final class BookExtractor
                         if (strtolower($rf->getName()) === 'rootfile') {
                             $attrs = $rf->attributes();
                             if (isset($attrs['full-path']) && trim((string) $attrs['full-path']) !== '') {
-                                return ltrim(trim((string) $attrs['full-path']), '/');
+                                $normalized = self::normalizeZipPath(trim((string) $attrs['full-path']));
+                                if ($normalized !== '') {
+                                    return $normalized;
+                                }
                             }
                         }
                     }
@@ -381,8 +388,9 @@ final class BookExtractor
             }
         }
 
-        // Fallback: look for first .opf file in archive
-        for ($i = 0; $i < $zip->numFiles; $i++) {
+        // Fallback: look for first .opf file in archive (bounded against zip-entry floods)
+        $maxEntries = min($zip->numFiles, 10000);
+        for ($i = 0; $i < $maxEntries; $i++) {
             $name = (string) $zip->getNameIndex($i);
             if (str_ends_with(strtolower($name), '.opf')) {
                 return $name;
@@ -440,12 +448,40 @@ final class BookExtractor
         if (!is_array($stat)) {
             return null;
         }
-        $size = (int) ($stat['size'] ?? 0);
-        if ($size <= 0 || $size > $maxBytes) {
+        $declaredSize = (int) ($stat['size'] ?? 0);
+        if ($declaredSize > $maxBytes) {
             return null;
         }
-        $content = $zip->getFromIndex($index);
-        return is_string($content) ? $content : null;
+
+        // Stream with a hard byte cap rather than trusting the ZIP central-directory header size
+        $actualName = (string) ($stat['name'] ?? $entryPath);
+        $stream = $zip->getStream($actualName);
+        if (is_resource($stream)) {
+            try {
+                $buffer = '';
+                $remaining = $maxBytes + 1;
+                while (!feof($stream) && $remaining > 0) {
+                    $chunk = fread($stream, min(65536, $remaining));
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    $buffer .= $chunk;
+                    $remaining -= strlen($chunk);
+                }
+                if ($buffer === '' || strlen($buffer) > $maxBytes) {
+                    return null;
+                }
+                return $buffer;
+            } finally {
+                fclose($stream);
+            }
+        }
+
+        $content = $zip->getFromIndex($index, $maxBytes + 1);
+        if (!is_string($content) || $content === '' || strlen($content) > $maxBytes) {
+            return null;
+        }
+        return $content;
     }
 
     private static function parseXmlSafe(string $xmlString): ?SimpleXMLElement

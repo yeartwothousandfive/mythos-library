@@ -77,6 +77,8 @@ use Mythos\Services\FileValidator;
         <input type="file"
                id="book-file-input"
                class="sr-only"
+               tabindex="-1"
+               aria-hidden="true"
                multiple
                <?= !$storageConfigured ? 'disabled' : '' ?>>
         <div class="dropzone-icon" aria-hidden="true">&#8682;</div>
@@ -121,7 +123,7 @@ use Mythos\Services\FileValidator;
 
     <!-- Upload Queue & Live Progress -->
     <div id="upload-queue-wrap" class="upload-queue-wrap" hidden>
-        <div id="upload-queue" class="upload-queue"></div>
+        <div id="upload-queue" class="upload-queue" aria-live="polite"></div>
         <div class="upload-actions">
             <button type="button" id="start-upload-btn" class="btn btn-primary" <?= !$storageConfigured ? 'disabled' : '' ?>>
                 Start Upload

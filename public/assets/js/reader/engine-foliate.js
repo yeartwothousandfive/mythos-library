@@ -429,7 +429,7 @@ export async function mount(ctx) {
                 event.preventDefault();
                 view.goLeft();
             } else if (event.key === 'Escape') {
-                window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             }
         });
 
@@ -700,15 +700,22 @@ export async function mount(ctx) {
     const onResize = () => applyRendererAttributes();
     window.addEventListener('resize', onResize, { passive: true });
 
+    let rebuildingDirection = false;
     async function rebuildForDirection() {
-        const resumeIndex = currentSectionIndex;
-        book.dir = currentPrefs.mangaMode ? 'rtl' : 'ltr';
-        view.close();
-        await view.open(book);
-        bindRendererScrollListener();
-        applyRendererAttributes();
-        if (slider) slider.dir = book.dir === 'rtl' ? 'rtl' : 'ltr';
-        await view.goTo(resumeIndex);
+        if (rebuildingDirection) return;
+        rebuildingDirection = true;
+        try {
+            const resumeIndex = currentSectionIndex;
+            book.dir = currentPrefs.mangaMode ? 'rtl' : 'ltr';
+            view.close();
+            await view.open(book);
+            bindRendererScrollListener();
+            applyRendererAttributes();
+            if (slider) slider.dir = book.dir === 'rtl' ? 'rtl' : 'ltr';
+            await view.goTo(resumeIndex);
+        } finally {
+            rebuildingDirection = false;
+        }
     }
 
     return {

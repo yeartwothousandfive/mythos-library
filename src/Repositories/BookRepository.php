@@ -67,13 +67,179 @@ final class BookRepository
      * @param array<string, mixed> $filters
      * @return list<array<string, mixed>>
      */
-    public function queryBooks(array $filters = [], string $sort = 'date_added_desc'): array
+    public function queryBooks(array $filters = [], string $sort = 'date_added_desc', ?int $limit = null, int $offset = 0): array
     {
         $sort = self::normalizeSort($sort);
+        [$where, $params] = $this->buildFilterWhere($filters);
+        $orderBy = self::orderByClause($sort);
+
+        $sql = 'SELECT b.*, s.name AS series_name
+                FROM `books` b
+                LEFT JOIN `series` s ON s.id = b.series_id';
+        if ($where !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+        $sql .= " ORDER BY {$orderBy}";
+
+        if ($limit !== null) {
+            $safeLimit = max(1, min(500, $limit));
+            $safeOffset = max(0, $offset);
+            $sql .= " LIMIT {$safeLimit} OFFSET {$safeOffset}";
+        }
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $books = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($books === []) {
+            return [];
+        }
+
+        $bookIds = array_map(static fn (array $row): int => (int) $row['id'], $books);
+        $placeholders = implode(',', array_fill(0, count($bookIds), '?'));
+
+        // Batch-load authors (with IDs for clickable links)
+        $authorsByBook = [];
+        $authorItemsByBook = [];
+        $authorStmt = $this->pdo->prepare(
+            "SELECT ba.book_id, a.id, a.name, ba.role
+             FROM `book_authors` ba
+             INNER JOIN `authors` a ON a.id = ba.author_id
+             WHERE ba.book_id IN ({$placeholders})
+             ORDER BY ba.sort_order ASC, a.name ASC"
+        );
+        $authorStmt->execute($bookIds);
+        foreach ($authorStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $bid = (int) $row['book_id'];
+            if ($row['role'] === 'author') {
+                $authorsByBook[$bid][] = (string) $row['name'];
+                $authorItemsByBook[$bid][] = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
+            }
+        }
+
+        // Batch-load files summary
+        $filesByBook = [];
+        $fileStmt = $this->pdo->prepare(
+            "SELECT id, book_id, format, file_size_bytes, is_primary
+             FROM `book_files`
+             WHERE book_id IN ({$placeholders})
+             ORDER BY is_primary DESC, id ASC"
+        );
+        $fileStmt->execute($bookIds);
+        foreach ($fileStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $bid = (int) $row['book_id'];
+            $filesByBook[$bid][] = $row;
+        }
+
+        foreach ($books as &$book) {
+            $bid = (int) $book['id'];
+            $book['id'] = $bid;
+            $book['series_id'] = $book['series_id'] !== null ? (int) $book['series_id'] : null;
+            $book['is_favorite'] = (int) $book['is_favorite'] === 1;
+            $book['personal_rating'] = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : null;
+            $book['series_volume'] = $book['series_volume'] !== null ? (float) $book['series_volume'] : null;
+            $book['authors'] = $authorsByBook[$bid] ?? [];
+            $book['author_items'] = $authorItemsByBook[$bid] ?? [];
+
+            $files = $filesByBook[$bid] ?? [];
+            $formats = [];
+            $totalSize = 0;
+            foreach ($files as $f) {
+                $fmt = (string) $f['format'];
+                if (!in_array($fmt, $formats, true)) {
+                    $formats[] = $fmt;
+                }
+                $totalSize += (int) $f['file_size_bytes'];
+            }
+            $book['primary_format'] = $files !== [] ? (string) $files[0]['format'] : null;
+            $book['formats'] = $formats;
+            $book['file_count'] = count($files);
+            $book['total_size_bytes'] = $totalSize;
+        }
+        unset($book);
+
+        return $books;
+    }
+
+    /**
+     * Counts books matching the given filters (for pagination without hydrating full rows).
+     *
+     * @param array<string, mixed> $filters
+     */
+    public function countQueryBooks(array $filters = []): int
+    {
+        [$where, $params] = $this->buildFilterWhere($filters);
+        $sql = 'SELECT COUNT(*) FROM `books` b LEFT JOIN `series` s ON s.id = b.series_id';
+        if ($where !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * Lightweight summary for Smart Shelf cards: returns exact matching count + up to $previewLimit cover rows
+     * without hydrating the full library in PHP memory.
+     *
+     * @param array<string, mixed> $filters
+     * @return array{count: int, covers: list<array{id: int, title: string, has_cover: bool}>}
+     */
+    public function queryBookPreviewSummary(array $filters, string $sort = 'date_added_desc', int $previewLimit = 4): array
+    {
+        $count = $this->countQueryBooks($filters);
+        if ($count === 0) {
+            return ['count' => 0, 'covers' => []];
+        }
+
+        [$where, $params] = $this->buildFilterWhere($filters);
+        $orderBy = self::orderByClause(self::normalizeSort($sort));
+        $limit = max(1, min(12, $previewLimit));
+
+        $sql = 'SELECT b.id, b.title, b.cover_storage_key
+                FROM `books` b
+                LEFT JOIN `series` s ON s.id = b.series_id';
+        if ($where !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
+        }
+        $sql .= " ORDER BY {$orderBy} LIMIT {$limit}";
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $covers = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $covers[] = [
+                'id' => (int) $row['id'],
+                'title' => (string) $row['title'],
+                'has_cover' => !empty($row['cover_storage_key']),
+            ];
+        }
+
+        return ['count' => $count, 'covers' => $covers];
+    }
+
+    /**
+     * Lightweight single-query cover lookup (avoids 6-query findBookById on every bookshelf cover tile).
+     */
+    public function findCoverKeyById(int $id): ?string
+    {
+        $stmt = $this->pdo->prepare('SELECT cover_storage_key FROM `books` WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $val = $stmt->fetchColumn();
+        if (!is_string($val) || trim($val) === '') {
+            return null;
+        }
+        return trim($val);
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     * @return array{0: list<string>, 1: list<mixed>}
+     */
+    private function buildFilterWhere(array $filters): array
+    {
         $where = [];
         $params = [];
 
-        // Multi-word search across all catalog fields
         if (!empty($filters['q']) && is_string($filters['q'])) {
             $rawQuery = trim($filters['q']);
             if ($rawQuery !== '') {
@@ -173,7 +339,12 @@ final class BookRepository
             }
         }
 
-        $orderBy = match ($sort) {
+        return [$where, $params];
+    }
+
+    private static function orderByClause(string $sort): string
+    {
+        return match ($sort) {
             'title_asc' => 'LOWER(b.title) ASC, b.id DESC',
             'title_desc' => 'LOWER(b.title) DESC, b.id DESC',
             'date_added_asc' => 'b.created_at ASC, b.id ASC',
@@ -189,86 +360,6 @@ final class BookRepository
             'rating_desc' => 'CASE WHEN b.personal_rating IS NULL THEN 1 ELSE 0 END ASC, b.personal_rating DESC, LOWER(b.title) ASC, b.id DESC',
             default => 'b.created_at DESC, b.id DESC',
         };
-
-        $sql = 'SELECT b.*, s.name AS series_name
-                FROM `books` b
-                LEFT JOIN `series` s ON s.id = b.series_id';
-        if ($where !== []) {
-            $sql .= ' WHERE ' . implode(' AND ', $where);
-        }
-        $sql .= " ORDER BY {$orderBy}";
-
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute($params);
-        $books = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        if ($books === []) {
-            return [];
-        }
-
-        $bookIds = array_map(static fn (array $row): int => (int) $row['id'], $books);
-        $placeholders = implode(',', array_fill(0, count($bookIds), '?'));
-
-        // Batch-load authors (with IDs for clickable links)
-        $authorsByBook = [];
-        $authorItemsByBook = [];
-        $authorStmt = $this->pdo->prepare(
-            "SELECT ba.book_id, a.id, a.name, ba.role
-             FROM `book_authors` ba
-             INNER JOIN `authors` a ON a.id = ba.author_id
-             WHERE ba.book_id IN ({$placeholders})
-             ORDER BY ba.sort_order ASC, a.name ASC"
-        );
-        $authorStmt->execute($bookIds);
-        foreach ($authorStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $bid = (int) $row['book_id'];
-            if ($row['role'] === 'author') {
-                $authorsByBook[$bid][] = (string) $row['name'];
-                $authorItemsByBook[$bid][] = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
-            }
-        }
-
-        // Batch-load files summary
-        $filesByBook = [];
-        $fileStmt = $this->pdo->prepare(
-            "SELECT id, book_id, format, file_size_bytes, is_primary
-             FROM `book_files`
-             WHERE book_id IN ({$placeholders})
-             ORDER BY is_primary DESC, id ASC"
-        );
-        $fileStmt->execute($bookIds);
-        foreach ($fileStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $bid = (int) $row['book_id'];
-            $filesByBook[$bid][] = $row;
-        }
-
-        foreach ($books as &$book) {
-            $bid = (int) $book['id'];
-            $book['id'] = $bid;
-            $book['series_id'] = $book['series_id'] !== null ? (int) $book['series_id'] : null;
-            $book['is_favorite'] = (int) $book['is_favorite'] === 1;
-            $book['personal_rating'] = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : null;
-            $book['series_volume'] = $book['series_volume'] !== null ? (float) $book['series_volume'] : null;
-            $book['authors'] = $authorsByBook[$bid] ?? [];
-            $book['author_items'] = $authorItemsByBook[$bid] ?? [];
-
-            $files = $filesByBook[$bid] ?? [];
-            $formats = [];
-            $totalSize = 0;
-            foreach ($files as $f) {
-                $fmt = (string) $f['format'];
-                if (!in_array($fmt, $formats, true)) {
-                    $formats[] = $fmt;
-                }
-                $totalSize += (int) $f['file_size_bytes'];
-            }
-            $book['primary_format'] = $files !== [] ? (string) $files[0]['format'] : null;
-            $book['formats'] = $formats;
-            $book['file_count'] = count($files);
-            $book['total_size_bytes'] = $totalSize;
-        }
-        unset($book);
-
-        return $books;
     }
 
     /**
@@ -548,11 +639,13 @@ final class BookRepository
     }
 
     /**
-     * Updates book metadata, relations, and optionally cover key.
+     * Updates book metadata, relations, optional cover key, and optional collection memberships
+     * inside a single atomic transaction.
      *
      * @param array<string, mixed> $bookData
+     * @param list<int>|null $collectionIds When non-null, replaces collection_books atomically in the same transaction
      */
-    public function updateBook(int $id, array $bookData): bool
+    public function updateBook(int $id, array $bookData, ?array $collectionIds = null): bool
     {
         $existing = $this->findBookById($id);
         if ($existing === null) {
@@ -637,6 +730,24 @@ final class BookRepository
             $this->syncBookAuthors($id, $bookData['authors'] ?? [], $bookData['translators'] ?? []);
             $this->syncBookGenres($id, $bookData['genres'] ?? []);
             $this->syncBookTags($id, $bookData['tags'] ?? []);
+
+            if ($collectionIds !== null) {
+                $this->pdo->prepare('DELETE FROM `collection_books` WHERE book_id = :book_id')
+                    ->execute([':book_id' => $id]);
+                $cleanIds = self::normalizeIdList($collectionIds);
+                if ($cleanIds !== []) {
+                    $ph = implode(',', array_fill(0, count($cleanIds), '?'));
+                    $validStmt = $this->pdo->prepare("SELECT id FROM `collections` WHERE id IN ({$ph})");
+                    $validStmt->execute($cleanIds);
+                    $validColIds = array_map(static fn (mixed $v): int => (int) $v, $validStmt->fetchAll(PDO::FETCH_COLUMN));
+                    $insCol = $this->pdo->prepare(
+                        'INSERT INTO `collection_books` (collection_id, book_id, added_at) VALUES (:cid, :bid, :now)'
+                    );
+                    foreach ($validColIds as $cid) {
+                        $insCol->execute([':cid' => $cid, ':bid' => $id, ':now' => $now]);
+                    }
+                }
+            }
 
             $this->pdo->commit();
             return true;
@@ -781,6 +892,19 @@ final class BookRepository
 
         $this->pdo->beginTransaction();
         try {
+            // Clear optional book_file_id references so annotations/history never point at deleted files
+            foreach (['reading_progress', 'bookmarks', 'notes', 'highlights', 'reading_history'] as $refTable) {
+                try {
+                    $this->pdo->prepare("UPDATE `{$refTable}` SET book_file_id = NULL WHERE book_file_id = :fid")
+                        ->execute([':fid' => $fileId]);
+                } catch (\PDOException $refEx) {
+                    $msg = strtolower($refEx->getMessage());
+                    if ((string) $refEx->getCode() !== '42S02' && !str_contains($msg, 'no such table') && !str_contains($msg, 'unknown column')) {
+                        throw $refEx;
+                    }
+                }
+            }
+
             $this->pdo->prepare('DELETE FROM `book_files` WHERE id = :id AND book_id = :book_id')
                 ->execute([':id' => $fileId, ':book_id' => $bookId]);
 
@@ -827,13 +951,20 @@ final class BookRepository
 
         $this->pdo->beginTransaction();
         try {
-            // Explicit child cleanup ensures safe deletion even if SQLite foreign_keys pragma is off
-            foreach (['book_files', 'book_authors', 'book_genres', 'book_tags', 'collection_books', 'reading_progress'] as $childTable) {
+            // Explicit child cleanup across all 10 child tables ensures zero orphans even on SQLite without FK cascades
+            $childTables = [
+                'book_files', 'book_authors', 'book_genres', 'book_tags', 'collection_books',
+                'reading_progress', 'bookmarks', 'notes', 'highlights', 'reading_history',
+            ];
+            foreach ($childTables as $childTable) {
                 try {
                     $this->pdo->prepare("DELETE FROM `{$childTable}` WHERE book_id = :id")
                         ->execute([':id' => $id]);
-                } catch (Throwable) {
-                    // Ignore missing optional tables in minimal test schemas
+                } catch (\PDOException $childEx) {
+                    $msg = strtolower($childEx->getMessage());
+                    if ((string) $childEx->getCode() !== '42S02' && !str_contains($msg, 'no such table') && !str_contains($msg, "doesn't exist")) {
+                        throw $childEx;
+                    }
                 }
             }
             $this->pdo->prepare('DELETE FROM `books` WHERE id = :id')
@@ -915,13 +1046,47 @@ final class BookRepository
             return 0;
         }
         $normalized = FileValidator::normalizeReadingStatus($status);
-        $updated = 0;
-        foreach ($ids as $id) {
-            if ($this->updateReadingStatus($id, $normalized)) {
-                $updated++;
+        $now = gmdate('Y-m-d H:i:s');
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+
+        $this->pdo->beginTransaction();
+        try {
+            if ($normalized === 'finished') {
+                $sql = "UPDATE `books`
+                        SET reading_status = ?,
+                            started_at = COALESCE(started_at, ?),
+                            finished_at = COALESCE(finished_at, ?),
+                            updated_at = ?
+                        WHERE id IN ({$placeholders})";
+                $params = [$normalized, $now, $now, $now, ...$ids];
+            } elseif (in_array($normalized, ['reading', 'paused'], true)) {
+                $sql = "UPDATE `books`
+                        SET reading_status = ?,
+                            started_at = COALESCE(started_at, ?),
+                            finished_at = NULL,
+                            updated_at = ?
+                        WHERE id IN ({$placeholders})";
+                $params = [$normalized, $now, $now, ...$ids];
+            } else {
+                $sql = "UPDATE `books`
+                        SET reading_status = ?,
+                            finished_at = NULL,
+                            updated_at = ?
+                        WHERE id IN ({$placeholders})";
+                $params = [$normalized, $now, ...$ids];
             }
+
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute($params);
+            $affected = $stmt->rowCount();
+            $this->pdo->commit();
+            return $affected;
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
         }
-        return $updated;
     }
 
     /**
@@ -962,12 +1127,22 @@ final class BookRepository
         $seriesId = $cleanName !== '' ? $this->findOrCreateNamed('series', $cleanName) : null;
         $now = gmdate('Y-m-d H:i:s');
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $stmt = $this->pdo->prepare(
-            "UPDATE `books`
-             SET series_id = ?, updated_at = ?
-             WHERE id IN ({$placeholders})"
-        );
-        $stmt->execute([$seriesId, $now, ...$ids]);
+        if ($seriesId === null) {
+            // Clearing a series also clears orphaned volume numbers
+            $stmt = $this->pdo->prepare(
+                "UPDATE `books`
+                 SET series_id = NULL, series_volume = NULL, updated_at = ?
+                 WHERE id IN ({$placeholders})"
+            );
+            $stmt->execute([$now, ...$ids]);
+        } else {
+            $stmt = $this->pdo->prepare(
+                "UPDATE `books`
+                 SET series_id = ?, updated_at = ?
+                 WHERE id IN ({$placeholders})"
+            );
+            $stmt->execute([$seriesId, $now, ...$ids]);
+        }
         return $stmt->rowCount();
     }
 
@@ -1032,20 +1207,25 @@ final class BookRepository
             return 0;
         }
 
-        $existsStmt = $this->pdo->prepare(
-            "SELECT 1 FROM `{$pivotTable}` WHERE book_id = ? AND `{$fkColumn}` = ? LIMIT 1"
-        );
-        $insertStmt = $this->pdo->prepare(
-            "INSERT INTO `{$pivotTable}` (book_id, `{$fkColumn}`) VALUES (?, ?)"
-        );
+        $isMysql = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
+        $insertVerb = $isMysql ? 'INSERT IGNORE INTO' : 'INSERT OR IGNORE INTO';
 
-        foreach ($validBookIds as $bid) {
-            foreach ($entityIds as $eid) {
-                $existsStmt->execute([$bid, $eid]);
-                if ($existsStmt->fetchColumn() === false) {
+        $this->pdo->beginTransaction();
+        try {
+            $insertStmt = $this->pdo->prepare(
+                "{$insertVerb} `{$pivotTable}` (book_id, `{$fkColumn}`) VALUES (?, ?)"
+            );
+            foreach ($validBookIds as $bid) {
+                foreach ($entityIds as $eid) {
                     $insertStmt->execute([$bid, $eid]);
                 }
             }
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
         }
 
         return count($validBookIds);
@@ -1085,16 +1265,23 @@ final class BookRepository
     public function setSetting(string $key, string $value): void
     {
         $now = gmdate('Y-m-d H:i:s');
-        $upd = $this->pdo->prepare(
-            'UPDATE `app_settings` SET setting_value = :val, updated_at = :now WHERE setting_key = :k'
-        );
-        $upd->execute([':val' => $value, ':now' => $now, ':k' => $key]);
-        if ($upd->rowCount() === 0) {
-            $ins = $this->pdo->prepare(
-                'INSERT INTO `app_settings` (setting_key, setting_value, updated_at) VALUES (:k, :val, :now)'
+        $driver = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        if ($driver === 'mysql') {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO `app_settings` (setting_key, setting_value, updated_at)
+                 VALUES (:k, :val, :now)
+                 ON DUPLICATE KEY UPDATE setting_value = :val_u, updated_at = :now_u'
             );
-            $ins->execute([':k' => $key, ':val' => $value, ':now' => $now]);
+            $stmt->execute([':k' => $key, ':val' => $value, ':now' => $now, ':val_u' => $value, ':now_u' => $now]);
+            return;
         }
+
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO `app_settings` (setting_key, setting_value, updated_at)
+             VALUES (:k, :val, :now)
+             ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at'
+        );
+        $stmt->execute([':k' => $key, ':val' => $value, ':now' => $now]);
     }
 
     /**
@@ -1172,9 +1359,21 @@ final class BookRepository
             return (int) $existing;
         }
 
-        $ins = $this->pdo->prepare("INSERT INTO `{$table}` (name) VALUES (:name)");
-        $ins->execute([':name' => $name]);
-        return (int) $this->pdo->lastInsertId();
+        try {
+            $ins = $this->pdo->prepare("INSERT INTO `{$table}` (name) VALUES (:name)");
+            $ins->execute([':name' => $name]);
+            return (int) $this->pdo->lastInsertId();
+        } catch (\PDOException $e) {
+            // Handle concurrent insert or MySQL utf8mb4_unicode_ci accent/case collision cleanly
+            if ((string) $e->getCode() === '23000') {
+                $stmt->execute([':name' => $name]);
+                $raced = $stmt->fetchColumn();
+                if ($raced !== false) {
+                    return (int) $raced;
+                }
+            }
+            throw $e;
+        }
     }
 
     /**
@@ -1191,14 +1390,20 @@ final class BookRepository
         );
 
         $seenAuthor = [];
+        $seenAuthorIds = [];
         $order = 0;
         foreach ($authors as $name) {
             $clean = trim((string) $name);
-            if ($clean === '' || isset($seenAuthor[strtolower($clean)])) {
+            $key = mb_strtolower($clean, 'UTF-8');
+            if ($clean === '' || isset($seenAuthor[$key])) {
                 continue;
             }
-            $seenAuthor[strtolower($clean)] = true;
+            $seenAuthor[$key] = true;
             $authorId = $this->findOrCreateNamed('authors', mb_substr($clean, 0, 255, 'UTF-8'));
+            if (isset($seenAuthorIds[$authorId])) {
+                continue;
+            }
+            $seenAuthorIds[$authorId] = true;
             $ins->execute([
                 ':book_id' => $bookId,
                 ':author_id' => $authorId,
@@ -1208,14 +1413,20 @@ final class BookRepository
         }
 
         $seenTrans = [];
+        $seenTransIds = [];
         $order = 0;
         foreach ($translators as $name) {
             $clean = trim((string) $name);
-            if ($clean === '' || isset($seenTrans[strtolower($clean)])) {
+            $key = mb_strtolower($clean, 'UTF-8');
+            if ($clean === '' || isset($seenTrans[$key])) {
                 continue;
             }
-            $seenTrans[strtolower($clean)] = true;
+            $seenTrans[$key] = true;
             $authorId = $this->findOrCreateNamed('authors', mb_substr($clean, 0, 255, 'UTF-8'));
+            if (isset($seenTransIds[$authorId])) {
+                continue;
+            }
+            $seenTransIds[$authorId] = true;
             $ins->execute([
                 ':book_id' => $bookId,
                 ':author_id' => $authorId,
@@ -1238,13 +1449,19 @@ final class BookRepository
         );
 
         $seen = [];
+        $seenIds = [];
         foreach ($genres as $name) {
             $clean = trim((string) $name);
-            if ($clean === '' || isset($seen[strtolower($clean)])) {
+            $key = mb_strtolower($clean, 'UTF-8');
+            if ($clean === '' || isset($seen[$key])) {
                 continue;
             }
-            $seen[strtolower($clean)] = true;
+            $seen[$key] = true;
             $genreId = $this->findOrCreateNamed('genres', mb_substr($clean, 0, 120, 'UTF-8'));
+            if (isset($seenIds[$genreId])) {
+                continue;
+            }
+            $seenIds[$genreId] = true;
             $ins->execute([':book_id' => $bookId, ':genre_id' => $genreId]);
         }
     }
@@ -1262,13 +1479,19 @@ final class BookRepository
         );
 
         $seen = [];
+        $seenIds = [];
         foreach ($tags as $name) {
             $clean = trim((string) $name);
-            if ($clean === '' || isset($seen[strtolower($clean)])) {
+            $key = mb_strtolower($clean, 'UTF-8');
+            if ($clean === '' || isset($seen[$key])) {
                 continue;
             }
-            $seen[strtolower($clean)] = true;
+            $seen[$key] = true;
             $tagId = $this->findOrCreateNamed('tags', mb_substr($clean, 0, 120, 'UTF-8'));
+            if (isset($seenIds[$tagId])) {
+                continue;
+            }
+            $seenIds[$tagId] = true;
             $ins->execute([':book_id' => $bookId, ':tag_id' => $tagId]);
         }
     }

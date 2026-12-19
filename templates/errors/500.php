@@ -11,5 +11,9 @@
         </div>
     <?php endif; ?>
 
+    <?php if (!empty($requestId)): ?>
+        <p class="muted-text">Reference ID: <code><?= $e((string) $requestId) ?></code></p>
+    <?php endif; ?>
+
     <a href="/" class="btn btn-primary btn-full">Back to Lock Screen</a>
 </section>

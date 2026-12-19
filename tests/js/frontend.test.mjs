@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+    sanitizeChapterHtml,
+    sanitizeChapterHtmlString,
+    isDangerousUrl,
+} from '../../public/assets/js/reader/sanitize-html.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+test('isDangerousUrl blocks javascript:, obfuscated javascript, vbscript, and data:text/html', () => {
+    assert.equal(isDangerousUrl('javascript:alert(1)'), true);
+    assert.equal(isDangerousUrl('  JaVa\tScRiPt:alert(1)'), true);
+    assert.equal(isDangerousUrl('vbscript:msgbox(1)'), true);
+    assert.equal(isDangerousUrl('data:text/html,<script>alert(1)</script>'), true);
+    assert.equal(isDangerousUrl('#chapter-2'), false);
+    assert.equal(isDangerousUrl('images/cover.png'), false);
+    assert.equal(isDangerousUrl('https://example.org/notes'), false);
+});
+
+test('sanitizeChapterHtml strips scripts, iframes, object/embed, base, forms, meta-refresh, on* handlers & js URLs', () => {
+    const hostile = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <base href="https://evil.example/" />
+  <meta http-equiv="refresh" content="0;url=https://evil.example" />
+  <style>p { line-height: 1.6; }</style>
+  <script src="/assets/js/app-shell.js"></script>
+  <script>alert('xss')</script>
+</head>
+<body onload="steal()">
+  <h1 onclick="pwn()">Chapter 1</h1>
+  <p>Safe <em>prose</em> with <a href="javascript:alert(1)">bad link</a> and <a href="#fn1">good footnote</a>.</p>
+  <img src="blob:https://lib.example/img1" onerror="alert(2)" alt="illustration" />
+  <iframe src="/system"></iframe>
+  <object data="/books/1/cover"></object>
+  <form action="/logout" method="post"><p>Wrapped prose stays readable</p></form>
+</body>
+</html>`;
+
+    const clean = sanitizeChapterHtml(hostile);
+    assert.equal(/<script\b/i.test(clean), false, 'removes <script>');
+    assert.equal(/<iframe\b/i.test(clean), false, 'removes <iframe>');
+    assert.equal(/<object\b/i.test(clean), false, 'removes <object>');
+    assert.equal(/<base\b/i.test(clean), false, 'removes <base>');
+    assert.equal(/<form\b/i.test(clean), false, 'unwraps <form>');
+    assert.equal(/http-equiv\s*=\s*["']?refresh/i.test(clean), false, 'removes meta refresh');
+    assert.equal(/\son(?:load|click|error)\s*=/i.test(clean), false, 'removes on* event handlers');
+    assert.equal(/javascript:/i.test(clean), false, 'removes javascript: URLs');
+
+    // Preserves legitimate book content & CSS
+    assert.equal(clean.includes('Chapter 1'), true);
+    assert.equal(clean.includes('line-height: 1.6'), true);
+    assert.equal(clean.includes('href="#fn1"'), true);
+    assert.equal(clean.includes('Wrapped prose stays readable'), true);
+});
+
+test('sanitizeChapterHtmlString handles empty or non-string safely', () => {
+    assert.equal(sanitizeChapterHtmlString(''), '');
+    assert.equal(sanitizeChapterHtmlString(null), '');
+});
+
+test('Smart Shelf templates use matching #delete-entity-dialog IDs expected by organization.js', () => {
+    for (const rel of ['templates/organization/smart_shelves.php', 'templates/organization/smart_shelf_show.php']) {
+        const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        assert.equal(content.includes('id="delete-entity-dialog"'), true, `${rel} must define #delete-entity-dialog`);
+        assert.equal(content.includes('id="delete-entity-form"'), true, `${rel} must define #delete-entity-form`);
+        assert.equal(content.includes('id="org-delete-dialog"'), false, `${rel} must not use mismatched #org-delete-dialog`);
+    }
+});
+
+test('Programmatic form.submit() calls mark internal navigation to prevent Safari/Firefox false lockouts', () => {
+    const files = [
+        'public/assets/js/book-detail.js',
+        'public/assets/js/library.js',
+        'public/assets/js/organization.js',
+        'public/assets/js/annotations.js',
+        'public/assets/js/app-shell.js',
+    ];
+    for (const rel of files) {
+        const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        const lines = src.split('\n');
+        lines.forEach((line, idx) => {
+            if (line.includes('.submit()')) {
+                const prevWindow = lines.slice(Math.max(0, idx - 3), idx + 1).join('\n');
+                assert.equal(
+                    prevWindow.includes('__mythosMarkInternalNavigation'),
+                    true,
+                    `${rel}:${idx + 1} calls .submit() without marking internal navigation`
+                );
+            }
+        });
+    }
+});
+
+test('Reader engine dispatches Escape on document (matching chrome.js listener) and disables PDF.js eval', () => {
+    const foliate = fs.readFileSync(path.join(ROOT, 'public/assets/js/reader/engine-foliate.js'), 'utf8');
+    assert.equal(foliate.includes("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape'"), true);
+
+    const pdfEngine = fs.readFileSync(path.join(ROOT, 'public/assets/js/reader/engine-pdf.js'), 'utf8');
+    assert.equal(pdfEngine.includes('isEvalSupported: false'), true);
+
+    const uploader = fs.readFileSync(path.join(ROOT, 'public/assets/js/uploader.js'), 'utf8');
+    assert.equal(uploader.includes('isEvalSupported: false'), true);
+});
+
+test('Reader CSS does not reference undefined --r-bar-bg variable', () => {
+    const readerCss = fs.readFileSync(path.join(ROOT, 'public/assets/css/reader.css'), 'utf8');
+    assert.equal(readerCss.includes('--r-bar-bg'), false);
+});
+
+test('All PHP templates maintain strict CSP & zero inline event handlers (on*=)', () => {
+    const walk = (dir) => {
+        const out = [];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) out.push(...walk(full));
+            else if (entry.name.endsWith('.php')) out.push(full);
+        }
+        return out;
+    };
+
+    for (const file of walk(path.join(ROOT, 'templates'))) {
+        const raw = fs.readFileSync(file, 'utf8');
+        const stripped = raw.replace(/<\?(?:php|=)[\s\S]*?\?>/g, '');
+        assert.equal(/<style\b/i.test(stripped), false, `${file} contains inline <style>`);
+        assert.equal(/\sstyle\s*=/i.test(stripped), false, `${file} contains inline style=`);
+        assert.equal(/\son[a-z]+\s*=/i.test(stripped), false, `${file} contains inline on*= handler`);
+    }
+});

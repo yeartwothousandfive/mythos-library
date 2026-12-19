@@ -165,8 +165,8 @@ final class MetadataLookupService
             $status = (int) ($resp['status'] ?? 0);
             if ($status >= 300 && $status < 400) {
                 $location = trim((string) ($resp['headers']['location'] ?? ''));
-                if ($location === '') {
-                    return ['ok' => false, 'error' => 'Cover redirect was incomplete.'];
+                if ($location === '' || str_starts_with($location, '//')) {
+                    return ['ok' => false, 'error' => 'Cover redirect was incomplete or unsafe.'];
                 }
                 if (str_starts_with($location, '/')) {
                     $p = parse_url($currentUrl);
@@ -525,6 +525,12 @@ final class MetadataLookupService
      */
     private static function defaultHttpGet(string $url, int $maxBytes): array
     {
+        // SSRF defense-in-depth: ensure target host resolves only to public (non-private/reserved) IPs
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        if ($host === '' || !self::resolvesToPublicIp($host)) {
+            return ['status' => 0, 'body' => '', 'headers' => []];
+        }
+
         if (function_exists('curl_init')) {
             $ch = curl_init($url);
             if ($ch === false) {
@@ -535,36 +541,42 @@ final class MetadataLookupService
             $body = '';
             $overflow = false;
 
-            curl_setopt_array($ch, [
-                CURLOPT_RETURNTRANSFER => false,
-                CURLOPT_FOLLOWLOCATION => false,
-                CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
-                CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_USERAGENT => self::USER_AGENT,
-                CURLOPT_SSL_VERIFYPEER => true,
-                CURLOPT_SSL_VERIFYHOST => 2,
-                CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$headers): int {
-                    $colon = strpos($line, ':');
-                    if ($colon !== false) {
-                        $name = strtolower(trim(substr($line, 0, $colon)));
-                        $value = trim(substr($line, $colon + 1));
-                        $headers[$name] = $value;
-                    }
-                    return strlen($line);
-                },
-                CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$body, &$overflow, $maxBytes): int {
-                    if (strlen($body) + strlen($chunk) > $maxBytes) {
-                        $overflow = true;
-                        return 0;
-                    }
-                    $body .= $chunk;
-                    return strlen($chunk);
-                },
-            ]);
+            try {
+                curl_setopt_array($ch, [
+                    CURLOPT_RETURNTRANSFER => false,
+                    CURLOPT_FOLLOWLOCATION => false,
+                    CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+                    CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
+                    CURLOPT_CONNECTTIMEOUT => 5,
+                    CURLOPT_USERAGENT => self::USER_AGENT,
+                    CURLOPT_SSL_VERIFYPEER => true,
+                    CURLOPT_SSL_VERIFYHOST => 2,
+                    CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$headers): int {
+                        $colon = strpos($line, ':');
+                        if ($colon !== false) {
+                            $name = strtolower(trim(substr($line, 0, $colon)));
+                            $value = trim(substr($line, $colon + 1));
+                            $headers[$name] = $value;
+                        }
+                        return strlen($line);
+                    },
+                    CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$body, &$overflow, $maxBytes): int {
+                        if (strlen($body) + strlen($chunk) > $maxBytes) {
+                            $overflow = true;
+                            return 0;
+                        }
+                        $body .= $chunk;
+                        return strlen($chunk);
+                    },
+                ]);
 
-            curl_exec($ch);
-            $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-            curl_close($ch);
+                curl_exec($ch);
+                $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            } finally {
+                if (PHP_VERSION_ID < 80500) {
+                    curl_close($ch);
+                }
+            }
 
             if ($overflow) {
                 return ['status' => 413, 'body' => '', 'headers' => $headers];
@@ -618,5 +630,19 @@ final class MetadataLookupService
         }
 
         return ['status' => $status, 'body' => $body, 'headers' => $headers];
+    }
+
+    private static function resolvesToPublicIp(string $host): bool
+    {
+        $ips = @gethostbynamel($host);
+        if (!is_array($ips) || $ips === []) {
+            return false;
+        }
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                return false;
+            }
+        }
+        return true;
     }
 }

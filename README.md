@@ -80,7 +80,7 @@ php bin/preflight.php  # Environment & readiness checks
 - **EPUB, MOBI/AZW3 & CBZ** via self-hosted `foliate-js` (paginated/scrolled, swipe & tap zones, RTL manga mode, TOC).
 - **PDF** via self-hosted Mozilla `PDF.js` (lazy page rendering, pinch/double-tap zoom, dark-mode inversion, outline).
 - **TXT** with chapter detection, custom typography, and paragraph-level resume. *(Note: RAR-compressed `CBR` files show download/conversion guidance rather than in-browser rendering.)*
-- **Cross-Device Sync & Offline Pinning**: Per-format saved positions with conflict-safe resume banner, synced themes (**Auto / Light / Sepia / Dark**), **Pin Offline** IndexedDB caching with queued progress sync, and 4-tab mobile PWA navigation.
+- **Cross-Device Sync & Offline Pinning**: Per-format saved positions with conflict-safe resume banner, synced themes (**Auto / Light / Sepia / Dark**), **Pin Offline** IndexedDB caching with queued progress sync, and 5-tab mobile PWA navigation.
 
 ### Upload, Metadata & Organization
 - **Direct-to-R2 Upload Studio**: Single/batch uploads up to 200 MB (`MAX_UPLOAD_MB`), bulk actions (status, tags, series, delete), SHA-256 duplicate detection, magic-byte validation, and configurable storage caps (9.5 GB default for R2's 10 GB free tier).

@@ -22,6 +22,8 @@ use Mythos\Services\FileValidator;
  */
 final class AnnotationController extends BaseController
 {
+    public const ITEMS_PER_PAGE = 50;
+
     private Config $config;
     private BookRepository $books;
     private AnnotationRepository $annotations;
@@ -55,12 +57,18 @@ final class AnnotationController extends BaseController
         $bookId = $this->parseId($request->query('book'));
         $q = trim((string) ($request->query('q') ?? ''));
 
-        $items = $this->annotations->listAllAnnotations([
+        $allItems = $this->annotations->listAllAnnotations([
             'type' => $type,
             'color' => $color !== '' ? $color : null,
             'book_id' => $bookId,
             'q' => $q,
         ]);
+
+        $totalMatched = count($allItems);
+        $perPage = self::ITEMS_PER_PAGE;
+        $totalPages = max(1, (int) ceil($totalMatched / $perPage));
+        $page = min($this->parsePage($request->query('page')), $totalPages);
+        $items = array_slice($allItems, ($page - 1) * $perPage, $perPage);
 
         $counts = $this->annotations->totalCounts();
         $booksWithNotes = $this->annotations->booksWithAnnotations();
@@ -74,6 +82,9 @@ final class AnnotationController extends BaseController
             'flashes' => Flash::consume(),
             'extraScripts' => ['/assets/js/annotations.js'],
             'items' => $items,
+            'totalMatched' => $totalMatched,
+            'page' => $page,
+            'totalPages' => $totalPages,
             'counts' => $counts,
             'booksWithNotes' => $booksWithNotes,
             'filterType' => $type,
@@ -155,17 +166,31 @@ final class AnnotationController extends BaseController
             return $this->missingBook($request);
         }
 
-        $body = $this->wantsJson($request) ? $request->jsonBody() : [];
+        $wantsJson = $this->wantsJson($request);
+        $body = $wantsJson ? $request->jsonBody() : [];
         $position = $body['position'] ?? null;
+        if (!$wantsJson && (!is_array($position) || $position === [])) {
+            $posRaw = $request->post('position_json');
+            if (is_string($posRaw) && trim($posRaw) !== '') {
+                $decoded = json_decode($posRaw, true);
+                if (is_array($decoded) && $decoded !== []) {
+                    $position = $decoded;
+                }
+            }
+        }
         if (!is_array($position) || $position === []) {
-            return Response::json(['error' => 'Missing bookmark position.'], 422);
+            if ($wantsJson) {
+                return Response::json(['error' => 'Missing bookmark position.'], 422);
+            }
+            Flash::set('error', 'Missing bookmark position.');
+            return Response::redirect($this->returnTo($request, '/books/' . (int) $book['id']));
         }
 
         [$fileId, $format] = $this->resolveFileAndFormat($book, $body);
-        $label = trim((string) ($body['label'] ?? ''));
+        $label = trim((string) ($body['label'] ?? $request->post('label') ?? ''));
         $locationLabel = isset($body['location_label']) && is_string($body['location_label'])
             ? trim($body['location_label'])
-            : null;
+            : ($request->post('location_label') !== null ? trim((string) $request->post('location_label')) : null);
 
         $created = $this->annotations->createBookmark(
             (int) $book['id'],
@@ -176,10 +201,19 @@ final class AnnotationController extends BaseController
             $locationLabel
         );
         if ($created === null) {
-            return Response::json(['error' => 'Could not save bookmark.'], 422);
+            if ($wantsJson) {
+                return Response::json(['error' => 'Could not save bookmark.'], 422);
+            }
+            Flash::set('error', 'Could not save bookmark.');
+            return Response::redirect($this->returnTo($request, '/books/' . (int) $book['id']));
         }
 
-        return Response::json(['ok' => true, 'bookmark' => $created], 201);
+        if ($wantsJson) {
+            return Response::json(['ok' => true, 'bookmark' => $created], 201);
+        }
+
+        Flash::set('success', 'Bookmark saved.');
+        return Response::redirect($this->returnTo($request, '/books/' . (int) $book['id'] . '#annotations'));
     }
 
     /**
@@ -338,13 +372,19 @@ final class AnnotationController extends BaseController
             return $this->missingItem($request, $book);
         }
 
-        $body = $this->wantsJson($request) ? $request->jsonBody() : [];
+        $wantsJson = $this->wantsJson($request);
+        $body = $wantsJson ? $request->jsonBody() : [];
         $color = isset($body['color']) ? (string) $body['color'] : $request->post('color');
-        $note = array_key_exists('note', $body)
-            ? (is_string($body['note']) ? $body['note'] : null)
+
+        // Preserve existing note on partial JSON updates (e.g. changing only highlight color)
+        $hasNoteField = $wantsJson
+            ? array_key_exists('note', $body)
+            : ($request->post('note') !== null);
+        $note = $wantsJson
+            ? (isset($body['note']) && is_string($body['note']) ? $body['note'] : null)
             : $request->post('note');
 
-        $updated = $this->annotations->updateHighlight((int) $book['id'], $itemId, $color, $note);
+        $updated = $this->annotations->updateHighlight((int) $book['id'], $itemId, $color, $note, $hasNoteField);
         if ($updated === null) {
             return $this->missingItem($request, $book);
         }
@@ -611,8 +651,9 @@ final class AnnotationController extends BaseController
         if ($raw === null || trim($raw) === '') {
             return $fallback;
         }
-        $safe = Auth::sanitizeNextPath($raw);
-        return $safe === '/library' && $raw !== '/library' ? $fallback : $safe;
+        $trimmed = trim($raw);
+        $safe = Auth::sanitizeNextPath($trimmed);
+        return $safe === '/library' && $trimmed !== '/library' ? $fallback : $safe;
     }
 
     /**

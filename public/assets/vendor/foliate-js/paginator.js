@@ -1,3 +1,5 @@
+import { sanitizeChapterHtml } from '../../js/reader/sanitize-html.js'
+
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const debounce = (f, wait, immediate) => {
@@ -256,13 +258,8 @@ class View {
         if (src.startsWith('blob:')) {
             const res = await fetch(src)
             const raw = await res.text()
-            // Convert XHTML to clean HTML5 for srcdoc (avoids Android/Chromium blob: iframe load stalls)
-            srcdoc = raw
-                .replace(/^\s*<\?xml[^?]*\?>\s*/i, '')
-                .replace(/<((?:a|div|span|p|section|article|aside|header|footer|nav|main|blockquote|pre|code|em|strong|i|b|u|s|sup|sub|small|li|ul|ol|dl|dt|dd|table|thead|tbody|tr|th|td|figure|figcaption|h[1-6]|title|style)\b[^>]*?)\s*\/>/gi, (_, open) => {
-                    const tag = open.match(/^([a-z0-9]+)/i)[1]
-                    return `<${open}></${tag}>`
-                })
+            // Sanitize untrusted EPUB/MOBI XHTML and convert to clean HTML5 for srcdoc
+            srcdoc = sanitizeChapterHtml(raw)
         }
         return new Promise((resolve, reject) => {
             this.#iframe.addEventListener('error', () => {

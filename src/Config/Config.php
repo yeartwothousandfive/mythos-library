@@ -143,6 +143,62 @@ final class Config
         return $this->sessionIdleMinutes() * 60;
     }
 
+    public function sessionMaxHours(): int
+    {
+        $hours = (int) $this->get('SESSION_MAX_HOURS', '24');
+        return max(1, min(168, $hours));
+    }
+
+    public function sessionMaxSeconds(): int
+    {
+        return $this->sessionMaxHours() * 3600;
+    }
+
+    /**
+     * Trusted reverse-proxy IPs/CIDRs allowed to supply X-Forwarded-* headers.
+     * Defaults to RFC 1918 + loopback (covers Render, Docker, and local reverse proxies)
+     * while preventing direct public-internet clients from spoofing forwarded headers.
+     *
+     * @return list<string>
+     */
+    public function trustedProxies(): array
+    {
+        $raw = trim($this->get('TRUSTED_PROXIES', ''));
+        if ($raw === '') {
+            return ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        }
+        if (strtolower($raw) === 'none') {
+            return [];
+        }
+        $list = [];
+        foreach (preg_split('/[\s,;]+/', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $entry) {
+            $clean = trim($entry, " \t\n\r\0\x0B\"'");
+            if ($clean !== '') {
+                $list[] = $clean;
+            }
+        }
+        return $list;
+    }
+
+    /**
+     * Only trust CF-Connecting-IP / True-Client-IP when explicitly fronted by Cloudflare.
+     */
+    public function trustCloudflareHeaders(): bool
+    {
+        $val = strtolower(trim($this->get('TRUST_CLOUDFLARE_HEADERS', 'false')));
+        return in_array($val, ['1', 'true', 'yes', 'on'], true);
+    }
+
+    public function isConfiguredPublicAppUrl(): bool
+    {
+        $url = strtolower($this->appUrl());
+        if (!str_starts_with($url, 'http://') && !str_starts_with($url, 'https://')) {
+            return false;
+        }
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        return $host !== '' && !in_array($host, ['localhost', '127.0.0.1', '::1'], true);
+    }
+
     public function dbHost(): string
     {
         $raw = trim($this->get('DB_HOST', '127.0.0.1'));
@@ -192,6 +248,17 @@ final class Config
         return trim($this->get('DB_SSL_CA', ''), " \t\n\r\0\x0B\"'");
     }
 
+    public function requiresDbTls(): bool
+    {
+        $configured = strtolower($this->dbSslCa());
+        if (in_array($configured, ['0', 'false', 'off', 'disable', 'disabled'], true)) {
+            return false;
+        }
+        return $configured !== ''
+            || $this->dbPort() === 4000
+            || str_contains(strtolower($this->dbHost()), 'tidbcloud.com');
+    }
+
     /**
      * Resolves the TLS CA bundle path for TiDB Cloud Starter / MySQL TLS connections.
      * Auto-detects the system CA bundle when DB_SSL_CA is "system"/"auto"/"true",
@@ -202,6 +269,10 @@ final class Config
         $configured = $this->dbSslCa();
         $lower = strtolower($configured);
 
+        if (in_array($lower, ['0', 'false', 'off', 'disable', 'disabled'], true)) {
+            return '';
+        }
+
         if (
             $configured !== ''
             && !in_array($lower, ['system', 'auto', 'true', '1', 'require', 'required'], true)
@@ -211,11 +282,7 @@ final class Config
             return $configured;
         }
 
-        $needsTls = $configured !== ''
-            || $this->dbPort() === 4000
-            || str_contains(strtolower($this->dbHost()), 'tidbcloud.com');
-
-        if (!$needsTls) {
+        if (!$this->requiresDbTls()) {
             return '';
         }
 

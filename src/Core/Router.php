@@ -8,6 +8,12 @@ final class Router
 {
     /** @var list<array{method: string, pattern: string, regex: string, handler: callable, requireAuth: bool, requireCsrf: bool}> */
     private array $routes = [];
+    private ?AuditLogger $audit = null;
+
+    public function setAuditLogger(?AuditLogger $audit): void
+    {
+        $this->audit = $audit;
+    }
 
     public function get(string $pattern, callable $handler, bool $requireAuth = true): void
     {
@@ -82,6 +88,9 @@ final class Router
 
             // Server-side CSRF guard for state-changing routes (enabled by default on POST/PUT)
             if ($route['requireCsrf'] && !Csrf::verify($request->csrfToken())) {
+                $this->audit?->record('security.csrf_mismatch', 'denied', $request->clientIp(), $request->path(), [
+                    'method' => $request->method(),
+                ]);
                 if ($request->expectsJson()) {
                     return Response::json(['error' => 'Invalid security token. Please refresh and try again.'], 403);
                 }

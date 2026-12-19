@@ -53,6 +53,7 @@
     const statusForm = document.getElementById('quick-status-form');
     if (statusSelect && statusForm) {
         statusSelect.addEventListener('change', () => {
+            window.__mythosMarkInternalNavigation?.();
             statusForm.submit();
         });
     }
@@ -87,6 +88,8 @@
                     if (icon) icon.textContent = isFav ? '★' : '☆';
                     if (label) label.textContent = isFav ? 'Favorited' : 'Favorite';
                 }
+            } catch {
+                // Non-fatal network error; allow user to retry without unhandled rejection
             } finally {
                 favBtn.disabled = false;
             }
@@ -388,12 +391,23 @@
             }
         });
 
+        let activeCoverObjectUrl = null;
+        window.addEventListener('pagehide', () => {
+            if (activeCoverObjectUrl) {
+                URL.revokeObjectURL(activeCoverObjectUrl);
+                activeCoverObjectUrl = null;
+            }
+        });
+
         coverInput.addEventListener('change', () => {
             markClosed();
             const file = coverInput.files && coverInput.files[0];
             if (!file || !coverImg) return;
-            const objectUrl = URL.createObjectURL(file);
-            coverImg.src = objectUrl;
+            if (activeCoverObjectUrl) {
+                URL.revokeObjectURL(activeCoverObjectUrl);
+            }
+            activeCoverObjectUrl = URL.createObjectURL(file);
+            coverImg.src = activeCoverObjectUrl;
             coverImg.hidden = false;
             if (coverPlaceholder) {
                 coverPlaceholder.hidden = true;
@@ -481,6 +495,8 @@
             });
         }
 
+        let metadataAbortCtrl = null;
+
         async function runMetadataSearch() {
             const q = queryInput ? queryInput.value.trim() : '';
             const provider = providerSelect ? providerSelect.value : 'all';
@@ -488,6 +504,12 @@
                 setLookupStatus('Enter at least 2 characters (ISBN, title, or author).', true);
                 return;
             }
+
+            if (metadataAbortCtrl) {
+                metadataAbortCtrl.abort();
+            }
+            metadataAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const signal = metadataAbortCtrl ? metadataAbortCtrl.signal : undefined;
 
             if (searchBtn) searchBtn.disabled = true;
             setLookupStatus('Searching Open Library & Google Books…');
@@ -501,6 +523,7 @@
                 const response = await fetch(url, {
                     headers: { Accept: 'application/json', 'X-Requested-With': 'fetch' },
                     credentials: 'same-origin',
+                    signal,
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) {

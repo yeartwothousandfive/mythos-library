@@ -6,6 +6,7 @@ namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
 use Mythos\Core\Csrf;
+use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Repositories\BookRepository;
@@ -23,12 +24,18 @@ final class UploadController
     private Config $config;
     private BookRepository $books;
     private StorageInterface $storage;
+    private ?RateLimiter $rateLimiter;
 
-    public function __construct(Config $config, BookRepository $books, StorageInterface $storage)
-    {
+    public function __construct(
+        Config $config,
+        BookRepository $books,
+        StorageInterface $storage,
+        ?RateLimiter $rateLimiter = null
+    ) {
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
+        $this->rateLimiter = $rateLimiter;
     }
 
     /**
@@ -38,6 +45,14 @@ final class UploadController
     {
         if (!Csrf::verify($request->csrfToken())) {
             return Response::json(['error' => 'Invalid security token. Please refresh and try again.'], 403);
+        }
+
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('upload_init', $request->clientIp(), 60, 60);
+            if (!$rl['allowed']) {
+                return Response::json(['error' => 'Too many upload requests. Please wait a moment and retry.'], 429)
+                    ->withHeader('Retry-After', (string) $rl['retry_after']);
+            }
         }
 
         if (!$this->storage->isConfigured()) {
@@ -143,9 +158,18 @@ final class UploadController
             return Response::json(['error' => 'Invalid security token. Please refresh and try again.'], 403);
         }
 
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('upload_init', $request->clientIp(), 60, 60);
+            if (!$rl['allowed']) {
+                return Response::json(['error' => 'Too many upload requests. Please wait a moment and retry.'], 429)
+                    ->withHeader('Retry-After', (string) $rl['retry_after']);
+            }
+        }
+
         $body = $request->jsonBody();
         $uploadId = trim((string) ($body['upload_id'] ?? ''));
-        $ticket = $this->consumeTicket($uploadId);
+        // Peek first so transient storage HEAD errors (502) can be retried cleanly without orphaning objects
+        $ticket = $this->peekTicket($uploadId);
 
         if ($ticket === null) {
             return Response::json(['error' => 'Upload session expired or invalid. Please try uploading again.'], 400);
@@ -168,6 +192,9 @@ final class UploadController
         if ($head === null) {
             return Response::json(['error' => 'Uploaded file was not found in storage. Please retry.'], 400);
         }
+
+        // Consume ticket now that the object is confirmed present in storage
+        $this->consumeTicket($uploadId);
 
         $actualSize = (int) $head['size'];
         if ($actualSize <= 0 || $actualSize > $this->config->maxUploadBytes()) {
@@ -408,14 +435,22 @@ final class UploadController
         $key = (string) ($request->query('key') ?? '');
         $expires = (int) ($request->query('expires') ?? 0);
         $contentType = (string) ($request->query('ct') ?? 'application/octet-stream');
+        $lenRaw = $request->query('len');
+        $expectedLen = ($lenRaw !== null && ctype_digit($lenRaw)) ? (int) $lenRaw : null;
         $sig = (string) ($request->query('sig') ?? '');
 
-        if (!$this->storage->verifySignedPut($key, $expires, $contentType, $sig)) {
+        if (!$this->storage->verifySignedPut($key, $expires, $contentType, $sig, $expectedLen)) {
             return Response::json(['error' => 'Invalid or expired upload signature.'], 403);
         }
 
+        $maxBytes = $this->config->maxUploadBytes();
+        if ($expectedLen !== null && $expectedLen > 0) {
+            $maxBytes = min($maxBytes, $expectedLen);
+        }
+
+        // Stream directly to a temp file when invoked over HTTP (avoids 200 MB RAM spikes)
         $bytes = $request->rawBody();
-        if (strlen($bytes) > $this->config->maxUploadBytes()) {
+        if (strlen($bytes) > $maxBytes) {
             return Response::json(['error' => 'Uploaded payload exceeds maximum file size.'], 413);
         }
 
@@ -426,6 +461,27 @@ final class UploadController
             error_log('[Mythos Local Storage PUT] ' . $e->getMessage());
             return Response::json(['error' => 'Failed to store uploaded file.'], 500);
         }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function peekTicket(string $uploadId): ?array
+    {
+        if ($uploadId === '') {
+            return null;
+        }
+        $tickets = $_SESSION[self::SESSION_TICKETS_KEY] ?? [];
+        if (!is_array($tickets) || !isset($tickets[$uploadId]) || !is_array($tickets[$uploadId])) {
+            return null;
+        }
+        $ticket = $tickets[$uploadId];
+        if ((int) ($ticket['expires_at'] ?? 0) < (time() - 300)) {
+            unset($tickets[$uploadId]);
+            $_SESSION[self::SESSION_TICKETS_KEY] = $tickets;
+            return null;
+        }
+        return $ticket;
     }
 
     /**

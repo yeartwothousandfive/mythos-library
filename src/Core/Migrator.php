@@ -160,76 +160,128 @@ final class Migrator
     public static function migrate(PDO $pdo, string $migrationsDir, ?callable $onEvent = null): array
     {
         $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
-        if ($driver === 'sqlite') {
-            $pdo->exec(
-                'CREATE TABLE IF NOT EXISTS `schema_migrations` (
-                    `filename` TEXT NOT NULL PRIMARY KEY,
-                    `applied_at` TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )'
-            );
-        } else {
-            $pdo->exec(
-                'CREATE TABLE IF NOT EXISTS `schema_migrations` (
-                    `filename` VARCHAR(255) NOT NULL,
-                    `applied_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (`filename`)
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
-            );
+        $lockAcquired = false;
+
+        // Serialize concurrent container startups during rolling deploys on MySQL/TiDB
+        if ($driver === 'mysql') {
+            try {
+                $lockStmt = $pdo->query("SELECT GET_LOCK('mythos_schema_migrate', 30)");
+                $lockAcquired = $lockStmt !== false && (int) $lockStmt->fetchColumn() === 1;
+            } catch (Throwable) {
+                // Continue gracefully if a proxy restricts GET_LOCK
+            }
         }
 
-        $appliedStmt = $pdo->query('SELECT `filename` FROM `schema_migrations`');
-        $alreadyApplied = array_flip($appliedStmt !== false ? $appliedStmt->fetchAll(PDO::FETCH_COLUMN) : []);
+        try {
+            if ($driver === 'sqlite') {
+                $pdo->exec(
+                    'CREATE TABLE IF NOT EXISTS `schema_migrations` (
+                        `filename` TEXT NOT NULL PRIMARY KEY,
+                        `applied_at` TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )'
+                );
+            } else {
+                $pdo->exec(
+                    'CREATE TABLE IF NOT EXISTS `schema_migrations` (
+                        `filename` VARCHAR(255) NOT NULL,
+                        `applied_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (`filename`)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+                );
+            }
 
+            $appliedStmt = $pdo->query('SELECT `filename` FROM `schema_migrations`');
+            $alreadyApplied = array_flip($appliedStmt !== false ? $appliedStmt->fetchAll(PDO::FETCH_COLUMN) : []);
+
+            $migrationFiles = glob(rtrim($migrationsDir, '/') . '/*.sql');
+            if ($migrationFiles === false) {
+                throw new RuntimeException("Could not scan migrations directory: {$migrationsDir}");
+            }
+            sort($migrationFiles);
+
+            $applied = [];
+            $skipped = [];
+
+            foreach ($migrationFiles as $filePath) {
+                $filename = basename($filePath);
+                if (isset($alreadyApplied[$filename])) {
+                    $skipped[] = $filename;
+                    if ($onEvent !== null) {
+                        $onEvent('skip', $filename);
+                    }
+                    continue;
+                }
+
+                $sql = file_get_contents($filePath);
+                if ($sql === false) {
+                    throw new RuntimeException("Failed to read migration: {$filename}");
+                }
+
+                if ($onEvent !== null) {
+                    $onEvent('run', $filename);
+                }
+
+                $statements = self::splitStatements($sql);
+
+                try {
+                    foreach ($statements as $statement) {
+                        $pdo->exec($statement);
+                    }
+
+                    $record = $pdo->prepare('INSERT INTO `schema_migrations` (`filename`) VALUES (:filename)');
+                    $record->execute(['filename' => $filename]);
+                    $applied[] = $filename;
+
+                    if ($onEvent !== null) {
+                        $onEvent('ok', $filename);
+                    }
+                } catch (Throwable $e) {
+                    if ($onEvent !== null) {
+                        $onEvent('fail', $filename);
+                    }
+                    throw new RuntimeException("Error in {$filename}: {$e->getMessage()}", 0, $e);
+                }
+            }
+
+            return ['applied' => $applied, 'skipped' => $skipped];
+        } finally {
+            if ($lockAcquired) {
+                try {
+                    $pdo->query("SELECT RELEASE_LOCK('mythos_schema_migrate')");
+                } catch (Throwable) {
+                    // Best-effort release
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns filenames of `.sql` migrations in `$migrationsDir` not yet recorded in `schema_migrations`.
+     *
+     * @return list<string>
+     */
+    public static function pendingMigrations(PDO $pdo, string $migrationsDir): array
+    {
         $migrationFiles = glob(rtrim($migrationsDir, '/') . '/*.sql');
         if ($migrationFiles === false) {
-            throw new RuntimeException("Could not scan migrations directory: {$migrationsDir}");
+            return [];
         }
         sort($migrationFiles);
 
-        $applied = [];
-        $skipped = [];
-
-        foreach ($migrationFiles as $filePath) {
-            $filename = basename($filePath);
-            if (isset($alreadyApplied[$filename])) {
-                $skipped[] = $filename;
-                if ($onEvent !== null) {
-                    $onEvent('skip', $filename);
-                }
-                continue;
-            }
-
-            $sql = file_get_contents($filePath);
-            if ($sql === false) {
-                throw new RuntimeException("Failed to read migration: {$filename}");
-            }
-
-            if ($onEvent !== null) {
-                $onEvent('run', $filename);
-            }
-
-            $statements = self::splitStatements($sql);
-
-            try {
-                foreach ($statements as $statement) {
-                    $pdo->exec($statement);
-                }
-
-                $record = $pdo->prepare('INSERT INTO `schema_migrations` (`filename`) VALUES (:filename)');
-                $record->execute(['filename' => $filename]);
-                $applied[] = $filename;
-
-                if ($onEvent !== null) {
-                    $onEvent('ok', $filename);
-                }
-            } catch (Throwable $e) {
-                if ($onEvent !== null) {
-                    $onEvent('fail', $filename);
-                }
-                throw new RuntimeException("Error in {$filename}: {$e->getMessage()}", 0, $e);
-            }
+        try {
+            $stmt = $pdo->query('SELECT `filename` FROM `schema_migrations`');
+            $applied = array_flip($stmt !== false ? $stmt->fetchAll(PDO::FETCH_COLUMN) : []);
+        } catch (Throwable) {
+            $applied = [];
         }
 
-        return ['applied' => $applied, 'skipped' => $skipped];
+        $pending = [];
+        foreach ($migrationFiles as $file) {
+            $name = basename($file);
+            if (!isset($applied[$name])) {
+                $pending[] = $name;
+            }
+        }
+        return $pending;
     }
 }

@@ -13,6 +13,7 @@ final class Response
     /** @var array<string, string> */
     private array $headers;
     private string $body;
+    private ?string $filePath = null;
 
     public static function setExtraConnectSrc(?string $origin): void
     {
@@ -85,6 +86,26 @@ final class Response
     }
 
     /**
+     * Streams a file from disk without loading its full bytes into PHP memory.
+     *
+     * @param array<string, string> $extraHeaders
+     */
+    public static function file(string $filePath, string $contentType, array $extraHeaders = [], int $status = 200): self
+    {
+        $size = is_file($filePath) ? @filesize($filePath) : false;
+        $headers = array_merge([
+            'Content-Type' => $contentType,
+            'Cache-Control' => 'private, no-store',
+        ], $extraHeaders);
+        if (is_int($size) && $size >= 0 && !isset($headers['Content-Length'])) {
+            $headers['Content-Length'] = (string) $size;
+        }
+        $resp = new self($status, '', $headers);
+        $resp->filePath = $filePath;
+        return $resp;
+    }
+
+    /**
      * @param array<string, string> $extraHeaders
      */
     public static function notModified(array $extraHeaders = []): self
@@ -153,7 +174,16 @@ final class Response
 
     public function body(): string
     {
+        if ($this->filePath !== null && $this->body === '' && is_file($this->filePath)) {
+            $bytes = @file_get_contents($this->filePath);
+            return is_string($bytes) ? $bytes : '';
+        }
         return $this->body;
+    }
+
+    public function filePath(): ?string
+    {
+        return $this->filePath;
     }
 
     /**
@@ -182,6 +212,20 @@ final class Response
                 header("{$name}: {$value}");
             }
         }
+        if ($this->filePath !== null && is_file($this->filePath)) {
+            $fp = @fopen($this->filePath, 'rb');
+            if ($fp !== false) {
+                while (!feof($fp)) {
+                    $chunk = fread($fp, 65536);
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    echo $chunk;
+                }
+                fclose($fp);
+            }
+            return;
+        }
         echo $this->body;
     }
 
@@ -195,16 +239,23 @@ final class Response
             $connectSrc .= ' ' . self::$extraConnectSrc;
         }
 
+        $csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
+            . "font-src 'self'; object-src 'none'; connect-src {$connectSrc}; "
+            . "frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+        if (self::$productionHttps) {
+            $csp .= '; upgrade-insecure-requests';
+        }
+
         $headers = [
             'X-Frame-Options' => 'DENY',
             'X-Content-Type-Options' => 'nosniff',
             'Referrer-Policy' => 'no-referrer',
-            'Permissions-Policy' => 'camera=(), microphone=(), geolocation=()',
+            'Permissions-Policy' => 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=(), browsing-topics=()',
             'X-Robots-Tag' => 'noindex, nofollow, noarchive, nosnippet, noimageindex, notranslate, noai, noimageai',
             'Cross-Origin-Opener-Policy' => 'same-origin',
             'Cross-Origin-Resource-Policy' => 'same-origin',
-            'Content-Security-Policy' =>
-                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src {$connectSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            'X-Request-Id' => Logger::requestId(),
+            'Content-Security-Policy' => $csp,
         ];
 
         if (self::$productionHttps) {

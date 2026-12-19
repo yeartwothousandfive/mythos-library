@@ -17,8 +17,12 @@
 
     <?php if (!$pinConfigured): ?>
         <div class="alert alert-warning" role="alert">
-            <strong>Setup required:</strong> <code>PIN_HASH_B64</code> is not configured yet.
-            Run <code>php bin/hash-pin.php</code> and add the generated value to your environment variables.
+            <?php if (!empty($isProduction)): ?>
+                <strong>Library offline:</strong> Authentication is not configured on this server.
+            <?php else: ?>
+                <strong>Setup required:</strong> <code>PIN_HASH_B64</code> is not configured yet.
+                Run <code>php bin/hash-pin.php</code> and add the generated value to your environment variables.
+            <?php endif; ?>
         </div>
     <?php endif; ?>
 

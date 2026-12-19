@@ -39,6 +39,7 @@ export async function mount(ctx) {
         wasmUrl: '/assets/vendor/pdfjs/wasm/',
         iccUrl: '/assets/vendor/pdfjs/iccs/',
         useSystemFonts: true,
+        isEvalSupported: false,
     });
 
     const pdf = await loadingTask.promise;

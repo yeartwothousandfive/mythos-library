@@ -12,13 +12,15 @@ use Throwable;
 /**
  * Phase 6 — Portable Library Backup, Integrity Verification, Atomic Restore & Storage Audit.
  *
- * Exports all 17 user-data tables in deterministic foreign-key order with a SHA-256 integrity digest
- * and storage object manifest. Deliberately excludes ephemeral/security tables (`sessions`, `auth_attempts`)
- * and never includes secrets (`PIN_HASH_B64`, `APP_KEY`, `R2_*`, `DB_PASS`).
+ * Exports all 18 user-data tables in deterministic foreign-key order with a SHA-256 integrity digest
+ * (and optional keyed HMAC-SHA256) plus storage object manifest. Deliberately excludes ephemeral/security
+ * tables (`sessions`, `auth_attempts`, `rate_limits`, `audit_logs`) and never includes secrets
+ * (`PIN_HASH_B64`, `APP_KEY`, `R2_*`, `DB_PASS`).
  */
 final class BackupService
 {
     public const FORMAT_VERSION = 'mythos-library-backup-v1';
+    public const MAX_DECOMPRESSED_BYTES = 67108864; // 64 MB decompression cap (gzip-bomb guard)
 
     /**
      * Explicit table & column allowlist in parent-before-child foreign-key order.
@@ -79,47 +81,76 @@ final class BackupService
     private const OPTIONAL_TABLES = ['smart_shelves'];
 
     /**
-     * Exports a complete, self-verifying snapshot of the library database.
+     * Exports a complete, point-in-time consistent, self-verifying snapshot of the library database.
      *
      * @param array<string, mixed> $meta Optional extra metadata (e.g. storage_backend)
      * @return array<string, mixed>
      */
-    public function exportSnapshot(PDO $pdo, array $meta = []): array
+    public function exportSnapshot(PDO $pdo, array $meta = [], string $hmacKey = ''): array
     {
         $tables = [];
         $counts = [];
+        $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
 
-        foreach (self::TABLE_COLUMNS as $table => $columns) {
-            $availableCols = $this->existingColumns($pdo, $table, $columns);
-            if ($availableCols === []) {
-                $tables[$table] = [];
-                $counts[$table] = 0;
-                continue;
+        // Wrap export in a consistent snapshot transaction so concurrent writes cannot create dangling FKs
+        $startedTx = false;
+        if (!$pdo->inTransaction()) {
+            if ($driver === 'mysql') {
+                try {
+                    $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT');
+                    $startedTx = true;
+                } catch (Throwable) {
+                    $pdo->beginTransaction();
+                    $startedTx = true;
+                }
+            } else {
+                $pdo->beginTransaction();
+                $startedTx = true;
             }
+        }
 
-            $selectList = implode(', ', array_map(static fn (string $c): string => "`{$c}`", $availableCols));
-            $orderBy = in_array('id', $availableCols, true)
-                ? ' ORDER BY `id` ASC'
-                : (' ORDER BY `' . $availableCols[0] . '` ASC');
-
-            $stmt = $pdo->query("SELECT {$selectList} FROM `{$table}`{$orderBy}");
-            $rows = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
-
-            // Normalize every row to contain all canonical columns (null if absent in older schema)
-            $normalized = [];
-            foreach ($rows as $row) {
-                if (!is_array($row)) {
+        try {
+            foreach (self::TABLE_COLUMNS as $table => $columns) {
+                $availableCols = $this->existingColumns($pdo, $table, $columns);
+                if ($availableCols === []) {
+                    $tables[$table] = [];
+                    $counts[$table] = 0;
                     continue;
                 }
-                $item = [];
-                foreach ($columns as $col) {
-                    $item[$col] = array_key_exists($col, $row) ? $row[$col] : null;
+
+                $selectList = implode(', ', array_map(static fn (string $c): string => "`{$c}`", $availableCols));
+                $orderBy = in_array('id', $availableCols, true)
+                    ? ' ORDER BY `id` ASC'
+                    : (' ORDER BY `' . $availableCols[0] . '` ASC');
+
+                $stmt = $pdo->query("SELECT {$selectList} FROM `{$table}`{$orderBy}");
+                $rows = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+
+                // Normalize every row to contain all canonical columns (null if absent in older schema)
+                $normalized = [];
+                foreach ($rows as $row) {
+                    if (!is_array($row)) {
+                        continue;
+                    }
+                    $item = [];
+                    foreach ($columns as $col) {
+                        $item[$col] = array_key_exists($col, $row) ? $row[$col] : null;
+                    }
+                    $normalized[] = $item;
                 }
-                $normalized[] = $item;
+
+                $tables[$table] = $normalized;
+                $counts[$table] = count($normalized);
             }
 
-            $tables[$table] = $normalized;
-            $counts[$table] = count($normalized);
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
         }
 
         // Build storage object manifest so operators can cross-check R2 backups easily
@@ -150,10 +181,10 @@ final class BackupService
 
         $integrityHash = self::computeTablesDigest($tables);
 
-        return [
+        $snapshot = [
             'format' => self::FORMAT_VERSION,
             'exported_at' => gmdate('Y-m-d\TH:i:s\Z'),
-            'db_driver' => (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME),
+            'db_driver' => $driver,
             'meta' => $meta,
             'counts' => $counts,
             'storage_manifest' => [
@@ -164,6 +195,12 @@ final class BackupService
             'integrity_sha256' => $integrityHash,
             'tables' => $tables,
         ];
+
+        if ($hmacKey !== '') {
+            $snapshot['integrity_hmac'] = hash_hmac('sha256', $integrityHash, $hmacKey);
+        }
+
+        return $snapshot;
     }
 
     /**
@@ -195,27 +232,34 @@ final class BackupService
     }
 
     /**
-     * Decodes raw JSON or gzipped JSON (.json.gz) snapshot bytes.
+     * Decodes raw JSON or gzipped JSON (.json.gz) snapshot bytes with a strict decompression ceiling
+     * to prevent gzip-bomb memory exhaustion.
      *
      * @return array<string, mixed>
      */
-    public static function decodeSnapshot(string $rawBytes): array
+    public static function decodeSnapshot(string $rawBytes, int $maxDecompressedBytes = self::MAX_DECOMPRESSED_BYTES): array
     {
         if ($rawBytes === '') {
             throw new RuntimeException('Backup payload is empty.');
         }
 
+        $maxDecompressedBytes = max(1024, $maxDecompressedBytes);
         $payload = $rawBytes;
         // Detect gzip magic bytes (0x1f 0x8b)
         if (strlen($rawBytes) >= 2 && ord($rawBytes[0]) === 0x1F && ord($rawBytes[1]) === 0x8B) {
             if (!function_exists('gzdecode')) {
                 throw new RuntimeException('PHP zlib extension is required to read .json.gz backups.');
             }
-            $decodedGz = @gzdecode($rawBytes);
+            $decodedGz = @gzdecode($rawBytes, $maxDecompressedBytes + 1);
             if (!is_string($decodedGz)) {
-                throw new RuntimeException('Corrupt gzip archive: unable to decompress backup file.');
+                throw new RuntimeException('Corrupt gzip archive or decompressed backup exceeded the 64 MB safety limit.');
+            }
+            if (strlen($decodedGz) > $maxDecompressedBytes) {
+                throw new RuntimeException('Decompressed backup exceeded the 64 MB safety limit.');
             }
             $payload = $decodedGz;
+        } elseif (strlen($rawBytes) > $maxDecompressedBytes) {
+            throw new RuntimeException('Backup JSON exceeded the 64 MB safety limit.');
         }
 
         $decoded = json_decode($payload, true);
@@ -243,7 +287,7 @@ final class BackupService
      *     warnings: list<string>
      * }
      */
-    public function verifySnapshot(array $snapshot): array
+    public function verifySnapshot(array $snapshot, string $hmacKey = ''): array
     {
         $errors = [];
         $warnings = [];
@@ -266,6 +310,7 @@ final class BackupService
                 'format' => $format,
                 'exported_at' => $exportedAt,
                 'digest_valid' => false,
+                'hmac_valid' => null,
                 'counts' => [],
                 'total_rows' => 0,
                 'storage_objects' => 0,
@@ -279,6 +324,19 @@ final class BackupService
         $expectedDigest = (string) ($snapshot['integrity_sha256'] ?? '');
         $actualDigest = self::computeTablesDigest($tables);
         $digestValid = $expectedDigest !== '' && hash_equals($expectedDigest, $actualDigest);
+
+        // Verify optional keyed HMAC-SHA256 when snapshot was signed and APP_KEY is supplied
+        $hmacValid = null;
+        $providedHmac = isset($snapshot['integrity_hmac']) && is_string($snapshot['integrity_hmac'])
+            ? trim($snapshot['integrity_hmac'])
+            : '';
+        if ($providedHmac !== '' && $hmacKey !== '') {
+            $expectedHmac = hash_hmac('sha256', $actualDigest, $hmacKey);
+            $hmacValid = hash_equals($expectedHmac, $providedHmac);
+            if (!$hmacValid) {
+                $warnings[] = 'Backup HMAC signature does not match this server APP_KEY (expected if migrating from another instance; verify file provenance before restoring).';
+            }
+        }
         if (!$digestValid) {
             $errors[] = 'SHA-256 integrity check failed: the backup file appears modified or corrupted.';
         }
@@ -343,9 +401,13 @@ final class BackupService
             ['reading_progress', 'book_id', 'books', false],
             ['reading_progress', 'book_file_id', 'book_files', true],
             ['bookmarks', 'book_id', 'books', false],
+            ['bookmarks', 'book_file_id', 'book_files', true],
             ['notes', 'book_id', 'books', false],
+            ['notes', 'book_file_id', 'book_files', true],
             ['highlights', 'book_id', 'books', false],
+            ['highlights', 'book_file_id', 'book_files', true],
             ['reading_history', 'book_id', 'books', false],
+            ['reading_history', 'book_file_id', 'book_files', true],
         ];
 
         foreach ($fkChecks as [$childTable, $fkCol, $parentTable, $nullable]) {
@@ -368,6 +430,28 @@ final class BackupService
             }
         }
 
+        // Validate storage keys in snapshot against path-traversal or control-byte payloads
+        foreach (($tables['book_files'] ?? []) as $bf) {
+            if (!is_array($bf)) {
+                continue;
+            }
+            $sk = (string) ($bf['storage_key'] ?? '');
+            if ($sk !== '' && !self::isSafeStorageKey($sk)) {
+                $errors[] = 'Invalid storage_key detected in book_files.';
+                break;
+            }
+        }
+        foreach (($tables['books'] ?? []) as $bk) {
+            if (!is_array($bk)) {
+                continue;
+            }
+            $ck = trim((string) ($bk['cover_storage_key'] ?? ''));
+            if ($ck !== '' && !self::isSafeStorageKey($ck)) {
+                $errors[] = 'Invalid cover_storage_key detected in books.';
+                break;
+            }
+        }
+
         $manifest = is_array($snapshot['storage_manifest'] ?? null) ? $snapshot['storage_manifest'] : [];
         $storageObjectCount = (int) ($manifest['object_count'] ?? 0);
         $bookFilesBytes = (int) ($manifest['book_files_bytes'] ?? 0);
@@ -386,6 +470,7 @@ final class BackupService
             'format' => $format,
             'exported_at' => $exportedAt,
             'digest_valid' => $digestValid,
+            'hmac_valid' => $hmacValid,
             'counts' => $counts,
             'total_rows' => $totalRows,
             'storage_objects' => $storageObjectCount,
@@ -438,12 +523,22 @@ final class BackupService
         $tables = $snapshot['tables'];
         $restoredCounts = [];
         $verifiedCounts = [];
+        $lockAcquired = false;
+
+        if ($driver === 'mysql') {
+            try {
+                $lk = $pdo->query("SELECT GET_LOCK('mythos_db_restore', 15)");
+                $lockAcquired = $lk !== false && (int) $lk->fetchColumn() === 1;
+            } catch (Throwable) {
+                // Proceed if proxy disallows GET_LOCK
+            }
+        }
 
         $this->setForeignKeyChecks($pdo, $driver, false);
         try {
             $pdo->beginTransaction();
 
-            // Clear existing user data in reverse foreign-key order (preserves sessions & auth_attempts)
+            // Clear existing user data in reverse foreign-key order (preserves sessions, auth_attempts & audit_logs)
             $deleteOrder = array_reverse(array_keys(self::TABLE_COLUMNS));
             foreach ($deleteOrder as $table) {
                 if ($this->existingColumns($pdo, $table, self::TABLE_COLUMNS[$table]) === []) {
@@ -452,7 +547,7 @@ final class BackupService
                 $pdo->exec("DELETE FROM `{$table}`");
             }
 
-            // Re-insert rows in parent-before-child order preserving exact primary keys
+            // Re-insert rows in parent-before-child order using batched multi-row inserts (fast over TiDB WAN)
             foreach (self::TABLE_COLUMNS as $table => $allowedColumns) {
                 $rows = $tables[$table] ?? [];
                 $availableCols = $this->existingColumns($pdo, $table, $allowedColumns);
@@ -462,21 +557,23 @@ final class BackupService
                     continue;
                 }
 
+                $colCount = count($availableCols);
                 $colList = implode(', ', array_map(static fn (string $c): string => "`{$c}`", $availableCols));
-                $placeholders = implode(', ', array_fill(0, count($availableCols), '?'));
-                $insertSql = "INSERT INTO `{$table}` ({$colList}) VALUES ({$placeholders})";
-                $stmt = $pdo->prepare($insertSql);
+                $singleRowPlaceholders = '(' . implode(', ', array_fill(0, $colCount, '?')) . ')';
+                $batchSize = max(1, min(100, intdiv(900, $colCount)));
 
-                foreach ($rows as $row) {
-                    if (!is_array($row)) {
-                        continue;
-                    }
+                $validRows = array_values(array_filter($rows, 'is_array'));
+                foreach (array_chunk($validRows, $batchSize) as $chunk) {
+                    $rowPlaceholders = implode(', ', array_fill(0, count($chunk), $singleRowPlaceholders));
+                    $stmt = $pdo->prepare("INSERT INTO `{$table}` ({$colList}) VALUES {$rowPlaceholders}");
                     $values = [];
-                    foreach ($availableCols as $col) {
-                        $values[] = array_key_exists($col, $row) ? $row[$col] : null;
+                    foreach ($chunk as $row) {
+                        foreach ($availableCols as $col) {
+                            $values[] = array_key_exists($col, $row) ? $row[$col] : null;
+                        }
                     }
                     $stmt->execute($values);
-                    $restoredCounts[$table]++;
+                    $restoredCounts[$table] += count($chunk);
                 }
             }
 
@@ -486,10 +583,22 @@ final class BackupService
                 $pdo->rollBack();
             }
             $this->setForeignKeyChecks($pdo, $driver, true);
+            if ($lockAcquired) {
+                try {
+                    $pdo->query("SELECT RELEASE_LOCK('mythos_db_restore')");
+                } catch (Throwable) {
+                }
+            }
             throw new RuntimeException('Database restore failed and was rolled back: ' . $e->getMessage(), 0, $e);
         }
 
         $this->setForeignKeyChecks($pdo, $driver, true);
+        if ($lockAcquired) {
+            try {
+                $pdo->query("SELECT RELEASE_LOCK('mythos_db_restore')");
+            } catch (Throwable) {
+            }
+        }
 
         // Reset auto-increment counters outside the transaction (DDL auto-commits in MySQL/TiDB)
         $this->syncAutoIncrements($pdo, $driver);
@@ -649,7 +758,8 @@ final class BackupService
             }
 
             $lastMod = $obj['last_modified'];
-            if ($minAgeSeconds > 0 && $lastMod !== null && ($now - $lastMod) < $minAgeSeconds) {
+            // Fail closed: skip objects with missing/unparseable timestamps or newer than $minAgeSeconds
+            if ($minAgeSeconds > 0 && ($lastMod === null || ($now - $lastMod) < $minAgeSeconds)) {
                 $skippedRecent++;
                 continue;
             }
@@ -714,14 +824,112 @@ final class BackupService
                     }
                 }
             }
-        } catch (Throwable) {
-            return [];
+        } catch (\PDOException $e) {
+            // Only return empty for genuine "table does not exist" on older schemas;
+            // re-throw transient DB/connection errors so exports never silently drop tables.
+            $sqlState = (string) $e->getCode();
+            $msg = strtolower($e->getMessage());
+            if ($sqlState === '42S02' || str_contains($msg, "doesn't exist") || str_contains($msg, 'no such table')) {
+                return [];
+            }
+            throw $e;
         }
 
         return array_values(array_filter(
             $allowedColumns,
             static fn (string $c): bool => isset($found[$c])
         ));
+    }
+
+    /**
+     * Complete library erasure (GDPR/user data control): deletes all user-data rows across all 18 tables
+     * and deletes stored book files & covers from object storage (preserves active session & audit log).
+     *
+     * @return array{deleted_rows: int, deleted_objects: int, failed_objects: int}
+     */
+    public function eraseAllLibraryData(PDO $pdo, StorageInterface $storage): array
+    {
+        $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+        // Collect all storage objects under books/ and covers/ before wiping DB
+        $storageKeys = [];
+        try {
+            foreach (array_merge($storage->listObjects('books/'), $storage->listObjects('covers/')) as $obj) {
+                $storageKeys[$obj['key']] = true;
+            }
+        } catch (Throwable) {
+            // Also include DB-referenced keys even if listing failed
+        }
+
+        try {
+            $bfStmt = $pdo->query('SELECT `storage_key` FROM `book_files`');
+            foreach (($bfStmt !== false ? $bfStmt->fetchAll(PDO::FETCH_COLUMN) : []) as $k) {
+                if (is_string($k) && $k !== '') {
+                    $storageKeys[$k] = true;
+                }
+            }
+            $cvStmt = $pdo->query("SELECT `cover_storage_key` FROM `books` WHERE `cover_storage_key` IS NOT NULL AND `cover_storage_key` <> ''");
+            foreach (($cvStmt !== false ? $cvStmt->fetchAll(PDO::FETCH_COLUMN) : []) as $k) {
+                if (is_string($k) && $k !== '') {
+                    $storageKeys[$k] = true;
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        $deletedRows = 0;
+        $this->setForeignKeyChecks($pdo, $driver, false);
+        try {
+            $pdo->beginTransaction();
+            foreach (array_reverse(array_keys(self::TABLE_COLUMNS)) as $table) {
+                if ($this->existingColumns($pdo, $table, self::TABLE_COLUMNS[$table]) === []) {
+                    continue;
+                }
+                $count = $pdo->exec("DELETE FROM `{$table}`");
+                if (is_int($count)) {
+                    $deletedRows += $count;
+                }
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $this->setForeignKeyChecks($pdo, $driver, true);
+            throw new RuntimeException('Library erasure failed and was rolled back: ' . $e->getMessage(), 0, $e);
+        }
+        $this->setForeignKeyChecks($pdo, $driver, true);
+
+        $deletedObjects = 0;
+        $failedObjects = 0;
+        foreach (array_keys($storageKeys) as $key) {
+            if (!str_starts_with($key, 'books/') && !str_starts_with($key, 'covers/')) {
+                continue;
+            }
+            try {
+                if ($storage->deleteObject($key)) {
+                    $deletedObjects++;
+                } else {
+                    $failedObjects++;
+                }
+            } catch (Throwable) {
+                $failedObjects++;
+            }
+        }
+
+        return [
+            'deleted_rows' => $deletedRows,
+            'deleted_objects' => $deletedObjects,
+            'failed_objects' => $failedObjects,
+        ];
+    }
+
+    public static function isSafeStorageKey(string $key): bool
+    {
+        if ($key === '' || str_starts_with($key, '/') || str_contains($key, '..') || str_contains($key, '\\') || preg_match('/[\x00-\x1F\x7F]/', $key) === 1) {
+            return false;
+        }
+        return str_starts_with($key, 'books/') || str_starts_with($key, 'covers/');
     }
 
     private function setForeignKeyChecks(PDO $pdo, string $driver, bool $enabled): void

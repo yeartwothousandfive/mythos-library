@@ -178,7 +178,8 @@ $currentReturnUrl = $buildQuery([]);
                             <?php endif; ?>
                         </span>
                     </div>
-                    <time class="annotation-date"><?= $e(substr((string) ($item['updated_at'] ?? $item['created_at']), 0, 10)) ?></time>
+                    <?php $itemTs = (string) ($item['updated_at'] ?? $item['created_at']); ?>
+                    <time class="annotation-date" datetime="<?= $e($itemTs) ?>" data-utc="<?= $e($itemTs) ?>"><?= $e(substr($itemTs, 0, 10)) ?></time>
                 </header>
 
                 <div class="annotation-card-content">
@@ -227,7 +228,8 @@ $currentReturnUrl = $buildQuery([]);
                                     data-return-to="<?= $e($currentReturnUrl) ?>">
                                 Edit
                             </button>
-                            <form method="post" action="/api/books/<?= $e((string) $bid) ?>/highlights/<?= $e((string) $itemId) ?>/delete" class="inline-form">
+                            <form method="post" action="/api/books/<?= $e((string) $bid) ?>/highlights/<?= $e((string) $itemId) ?>/delete" class="inline-form"
+                                  data-confirm-title="Delete Highlight?" data-confirm-message="Remove this highlight and its commentary permanently?" data-confirm-accept="Delete">
                                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                                 <input type="hidden" name="return_to" value="<?= $e($currentReturnUrl) ?>">
                                 <button type="submit" class="btn btn-danger-outline btn-sm">Delete</button>
@@ -243,7 +245,8 @@ $currentReturnUrl = $buildQuery([]);
                                     data-return-to="<?= $e($currentReturnUrl) ?>">
                                 Edit
                             </button>
-                            <form method="post" action="/api/books/<?= $e((string) $bid) ?>/notes/<?= $e((string) $itemId) ?>/delete" class="inline-form">
+                            <form method="post" action="/api/books/<?= $e((string) $bid) ?>/notes/<?= $e((string) $itemId) ?>/delete" class="inline-form"
+                                  data-confirm-title="Delete Note?" data-confirm-message="Permanently delete this reading note?" data-confirm-accept="Delete">
                                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                                 <input type="hidden" name="return_to" value="<?= $e($currentReturnUrl) ?>">
                                 <button type="submit" class="btn btn-danger-outline btn-sm">Delete</button>
@@ -258,7 +261,8 @@ $currentReturnUrl = $buildQuery([]);
                                     data-return-to="<?= $e($currentReturnUrl) ?>">
                                 Rename
                             </button>
-                            <form method="post" action="/api/books/<?= $e((string) $bid) ?>/bookmarks/<?= $e((string) $itemId) ?>/delete" class="inline-form">
+                            <form method="post" action="/api/books/<?= $e((string) $bid) ?>/bookmarks/<?= $e((string) $itemId) ?>/delete" class="inline-form"
+                                  data-confirm-title="Remove Bookmark?" data-confirm-message="Remove this bookmark permanently?" data-confirm-accept="Remove">
                                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                                 <input type="hidden" name="return_to" value="<?= $e($currentReturnUrl) ?>">
                                 <button type="submit" class="btn btn-danger-outline btn-sm">Remove</button>
@@ -269,6 +273,38 @@ $currentReturnUrl = $buildQuery([]);
             </article>
         <?php endforeach; ?>
     </div>
+
+    <?php if (($totalPages ?? 1) > 1): ?>
+        <?php
+        $pg = (int) ($page ?? 1);
+        $tp = (int) ($totalPages ?? 1);
+        $annParams = array_filter([
+            'type' => ($filterType ?? 'all') !== 'all' ? $filterType : null,
+            'color' => ($filterColor ?? '') !== '' ? $filterColor : null,
+            'book' => ($filterBookId ?? null) !== null ? (string) $filterBookId : null,
+            'q' => ($searchQuery ?? '') !== '' ? $searchQuery : null,
+        ]);
+        $annPageUrl = static function (int $target) use ($annParams): string {
+            $p = $annParams;
+            if ($target > 1) {
+                $p['page'] = (string) $target;
+            }
+            $qs = http_build_query($p);
+            return '/annotations' . ($qs !== '' ? '?' . $qs : '');
+        };
+        ?>
+        <nav class="pagination-bar" aria-label="Notebook pagination">
+            <span class="pagination-info">Page <?= $e((string) $pg) ?> of <?= $e((string) $tp) ?> (<?= $e((string) ($totalMatched ?? count($items))) ?> entries)</span>
+            <div class="pagination-actions">
+                <?php if ($pg > 1): ?>
+                    <a href="<?= $e($annPageUrl($pg - 1)) ?>" class="btn btn-outline btn-sm">&larr; Previous</a>
+                <?php endif; ?>
+                <?php if ($pg < $tp): ?>
+                    <a href="<?= $e($annPageUrl($pg + 1)) ?>" class="btn btn-outline btn-sm">Next &rarr;</a>
+                <?php endif; ?>
+            </div>
+        </nav>
+    <?php endif; ?>
 <?php endif; ?>
 
 <?php require __DIR__ . '/_edit_dialogs.php'; ?>

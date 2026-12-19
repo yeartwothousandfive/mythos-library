@@ -161,6 +161,8 @@ export async function checkRemoteProgress() {
     }
 }
 
+let saveSeq = 0;
+
 export function saveProgress(useBeacon, force = false) {
     window.clearTimeout(saveTimer);
     if (!state.position) return;
@@ -168,6 +170,7 @@ export function saveProgress(useBeacon, force = false) {
     const json = JSON.stringify(payload);
     if (!force && json === lastSavedJson) return;
     lastSavedJson = json;
+    const reqSeq = ++saveSeq;
 
     const url = `/api/books/${info.bookId}/progress`;
     if (!navigator.onLine) {
@@ -200,6 +203,7 @@ export function saveProgress(useBeacon, force = false) {
         keepalive: true,
         body: json,
     }).then(async (response) => {
+        if (reqSeq !== saveSeq) return; // Ignore stale out-of-order response
         if (response.status === 401) {
             redirectToLock();
             return;
@@ -214,6 +218,7 @@ export function saveProgress(useBeacon, force = false) {
             lastKnownServerUpdatedAt = data.updated_at;
         }
     }).catch(() => {
+        if (reqSeq !== saveSeq) return;
         window.MythosOffline?.queueProgress({
             bookId: info.bookId,
             fileId: info.fileId,
@@ -266,10 +271,17 @@ export async function startReadingSession() {
     }
 }
 
+let lastBeaconFlushAt = 0;
+
 export function flushReadingSession(useBeacon) {
     if (!session.id) return;
+    const now = Date.now();
+    if (useBeacon && (now - lastBeaconFlushAt) < 1000 && session.activeSeconds === session.lastSentSeconds) {
+        return;
+    }
     if (session.activeSeconds === session.lastSentSeconds && !useBeacon) return;
     session.lastSentSeconds = session.activeSeconds;
+    if (useBeacon) lastBeaconFlushAt = now;
 
     const payload = {
         _csrf: csrfToken,
@@ -330,16 +342,14 @@ export function initProgress({ onReport, onJumpTo } = {}) {
         flushReadingSession(useBeacon);
     };
 
-    window.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') flushOnExit(true);
-        else {
+    // Single document visibilitychange listener (avoids duplicate beacons fired on both window & document)
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            flushOnExit(true);
+        } else {
             markActivity();
             checkRemoteProgress();
         }
-    }, true);
-    document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') flushOnExit(true);
-        else markActivity();
     }, true);
     window.addEventListener('online', async () => {
         if (window.MythosOffline && csrfToken) {
@@ -350,7 +360,17 @@ export function initProgress({ onReport, onJumpTo } = {}) {
     window.addEventListener('focus', () => {
         if (readyToSave) checkRemoteProgress();
     });
-    window.addEventListener('pagehide', () => flushOnExit(true), true);
+    window.addEventListener('pagehide', () => {
+        flushOnExit(true);
+        if (session.tickTimer) {
+            window.clearInterval(session.tickTimer);
+            session.tickTimer = 0;
+        }
+        if (session.flushTimer) {
+            window.clearInterval(session.flushTimer);
+            session.flushTimer = 0;
+        }
+    }, true);
     $('reader-exit').addEventListener('click', () => flushOnExit(false));
     document.querySelectorAll('.rs-format').forEach((link) => {
         link.addEventListener('click', () => flushOnExit(false));

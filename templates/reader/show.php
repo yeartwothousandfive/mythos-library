@@ -44,17 +44,17 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_
             <div class="reader-title"><?= $e((string) $book['title']) ?></div>
             <div class="reader-sub" id="reader-chapter"><?= $e($authors !== [] ? implode(', ', $authors) : strtoupper($format)) ?></div>
         </div>
-        <button type="button" class="reader-btn" id="btn-bookmark" aria-label="Bookmark this place" title="Bookmark this place">
+        <button type="button" class="reader-btn" id="btn-bookmark" aria-label="Bookmark this place" aria-pressed="false" title="Bookmark this place">
             <?= Icons::svg('bookmark') ?>
         </button>
-        <button type="button" class="reader-btn reader-btn-has-badge" id="btn-annotations" aria-label="Bookmarks, highlights and notes" title="Notebook">
+        <button type="button" class="reader-btn reader-btn-has-badge" id="btn-annotations" aria-label="Bookmarks, highlights and notes" aria-haspopup="dialog" aria-controls="annotations-sheet" title="Notebook">
             <?= Icons::svg('notebook') ?>
             <span class="reader-btn-badge" id="annotations-badge" hidden></span>
         </button>
-        <button type="button" class="reader-btn" id="btn-toc" aria-label="Table of contents" hidden>
+        <button type="button" class="reader-btn" id="btn-toc" aria-label="Table of contents" aria-haspopup="dialog" aria-controls="toc-sheet" hidden>
             <?= Icons::svg('list') ?>
         </button>
-        <button type="button" class="reader-btn" id="btn-settings" aria-label="Reading settings">
+        <button type="button" class="reader-btn" id="btn-settings" aria-label="Reading settings" aria-haspopup="dialog" aria-controls="settings-sheet">
             <?= Icons::svg('type') ?>
         </button>
     </header>
@@ -113,7 +113,7 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_
     <div class="reader-status" id="reader-loading" role="status" aria-live="polite">
         <div class="reader-spinner" aria-hidden="true"></div>
         <p class="reader-status-title" id="reader-loading-text">Opening book&hellip;</p>
-        <progress class="reader-loading-bar" id="reader-loading-bar" max="100" value="0" hidden></progress>
+        <progress class="reader-loading-bar" id="reader-loading-bar" max="100" value="0" aria-label="Book download progress" hidden></progress>
     </div>
 
     <div class="reader-status" id="reader-error" role="alert" hidden>
@@ -185,6 +185,7 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_
                 <!-- Bookmarks panel -->
                 <div class="ra-panel" id="ra-panel-bookmarks" role="tabpanel">
                     <form class="ra-quick-form" id="form-add-bookmark">
+                        <label for="input-bookmark-label" class="sr-only">Bookmark label</label>
                         <input type="text" id="input-bookmark-label" class="ra-input" maxlength="255"
                                placeholder="Label for current place (optional)">
                         <button type="submit" class="ra-btn ra-btn-primary">Bookmark</button>
@@ -204,8 +205,10 @@ $jsonFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_
                 <!-- Notes panel -->
                 <div class="ra-panel" id="ra-panel-notes" role="tabpanel" hidden>
                     <form class="ra-note-form" id="form-add-note">
+                        <label for="input-note-title" class="sr-only">Note title</label>
                         <input type="text" id="input-note-title" class="ra-input" maxlength="255"
                                placeholder="Title (optional)">
+                        <label for="input-note-body" class="sr-only">Note body</label>
                         <textarea id="input-note-body" class="ra-textarea" rows="3" required maxlength="12000"
                                   placeholder="Write a note anchored to your current location&hellip;"></textarea>
                         <div class="ra-form-foot">

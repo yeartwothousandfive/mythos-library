@@ -10,7 +10,7 @@ Backing up both layers and periodically verifying restores guarantees your entir
 
 ## 1. Database Snapshots (Catalog, Progress, Annotations & Stats)
 
-Mythos exports a **self-verifying JSON snapshot** (`mythos-library-backup-v1`) covering all 17 user-data tables with a **SHA-256 integrity digest** and an **R2 object manifest**. Ephemeral sessions (`sessions`), lockout counters (`auth_attempts`), and environment secrets (`PIN_HASH_B64`, `APP_KEY`, `DB_PASS`, `R2_*`) are **never** included.
+Mythos exports a **self-verifying JSON snapshot** (`mythos-library-backup-v1`) covering all 18 user-data tables with a **SHA-256 integrity digest** (and optional keyed HMAC-SHA256) plus an **R2 object manifest**. Ephemeral sessions (`sessions`), lockout counters (`auth_attempts`), rate limits (`rate_limits`), audit logs (`audit_logs`), and environment secrets (`PIN_HASH_B64`, `APP_KEY`, `DB_PASS`, `R2_*`) are **never** included.
 
 ### Option A: One-Click Web UI (`/system`)
 1. Unlock Mythos Library and open **System & Backup** (`/system`).
@@ -69,7 +69,7 @@ Never trust an untested backup. Verify snapshots routinely without touching your
 Upload your `.json.gz` file in **Verify a Backup File (Read-Only)**. Mythos checks:
 - Format version (`mythos-library-backup-v1`)
 - SHA-256 integrity digest (detects corruption or partial downloads)
-- Presence of all 17 tables
+- Presence of all 18 tables
 - Foreign-key referential integrity across every book, file, collection, progress, annotation, and session row
 
 ### Via CLI (`bin/restore.php`)

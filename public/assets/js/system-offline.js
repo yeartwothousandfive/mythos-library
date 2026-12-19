@@ -99,7 +99,8 @@
                 try {
                     await window.MythosOffline.unpinBook(item.bookId, item.fileId);
                     await refresh();
-                } catch {
+                } catch (err) {
+                    setMessage(err instanceof Error ? err.message : 'Failed to remove offline book.');
                     removeBtn.disabled = false;
                 }
             });
@@ -111,18 +112,32 @@
     }
 
     if (clearBtn) {
-        clearBtn.addEventListener('click', async () => {
-            clearBtn.disabled = true;
-            try {
-                await window.MythosOffline.clearAll();
-                await refresh();
-                setMessage('Cleared all locally pinned offline books and queued sync data from this browser.');
-            } catch (err) {
-                setMessage(err instanceof Error ? err.message : 'Failed to clear offline data.');
-                clearBtn.disabled = false;
+        clearBtn.addEventListener('click', () => {
+            const runClear = async () => {
+                clearBtn.disabled = true;
+                try {
+                    await window.MythosOffline.clearAll();
+                    await refresh();
+                    setMessage('Cleared all locally pinned offline books and queued sync data from this browser.');
+                } catch (err) {
+                    setMessage(err instanceof Error ? err.message : 'Failed to clear offline data.');
+                    clearBtn.disabled = false;
+                }
+            };
+            if (typeof window.__mythosConfirm === 'function') {
+                window.__mythosConfirm(
+                    'Clear Offline Device Storage?',
+                    'This removes all locally pinned books and any unsynced offline reading progress from this browser. Your cloud library is unaffected.',
+                    'Clear Offline Data',
+                    runClear
+                );
+            } else {
+                runClear();
             }
         });
     }
 
-    refresh();
+    refresh().catch((err) => {
+        setMessage(err instanceof Error ? err.message : 'Unable to inspect offline storage.');
+    });
 })();

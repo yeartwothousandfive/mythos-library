@@ -84,7 +84,7 @@ final class StatsRepository
         ?string $endedAt = null
     ): bool {
         $check = $this->pdo->prepare(
-            'SELECT id, duration_seconds, progress_start FROM `reading_history` WHERE id = :id AND book_id = :book_id LIMIT 1'
+            'SELECT id, duration_seconds, progress_start, progress_end, ended_at FROM `reading_history` WHERE id = :id AND book_id = :book_id LIMIT 1'
         );
         $check->execute([':id' => $sessionId, ':book_id' => $bookId]);
         $row = $check->fetch(PDO::FETCH_ASSOC);
@@ -93,20 +93,24 @@ final class StatsRepository
         }
 
         $clamped = max(0, min(self::MAX_SESSION_SECONDS, $durationSeconds));
+        $storedDuration = (int) $row['duration_seconds'];
+        $isStaleBeacon = $clamped < $storedDuration;
         // Never shrink stored duration if an older beacon arrives late
-        $finalDuration = max((int) $row['duration_seconds'], $clamped);
+        $finalDuration = max($storedDuration, $clamped);
         $endPct = $progressEnd !== null ? round(max(0.0, min(100.0, $progressEnd)), 2) : null;
+        $storedEndPct = $row['progress_end'] !== null ? (float) $row['progress_end'] : null;
         $now = $endedAt ?? gmdate('Y-m-d H:i:s');
+        $finalEnded = ($isStaleBeacon && !empty($row['ended_at'])) ? (string) $row['ended_at'] : $now;
 
         $sql = 'UPDATE `reading_history`
                 SET duration_seconds = :dur, ended_at = :ended';
         $params = [
             ':dur' => $finalDuration,
-            ':ended' => $now,
+            ':ended' => $finalEnded,
             ':id' => $sessionId,
             ':book_id' => $bookId,
         ];
-        if ($endPct !== null) {
+        if ($endPct !== null && (!$isStaleBeacon || $storedEndPct === null || $endPct > $storedEndPct)) {
             $sql .= ', progress_end = :p_end';
             $params[':p_end'] = $endPct;
             if ($row['progress_start'] === null) {
@@ -158,12 +162,48 @@ final class StatsRepository
         return $this->listRecentHistory($limit, $bookId);
     }
 
+    public function countHistory(?int $bookId = null): int
+    {
+        if ($bookId !== null) {
+            $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM `reading_history` WHERE book_id = :book_id');
+            $stmt->execute([':book_id' => $bookId]);
+            return (int) $stmt->fetchColumn();
+        }
+        $stmt = $this->pdo->query('SELECT COUNT(*) FROM `reading_history`');
+        return $stmt !== false ? (int) $stmt->fetchColumn() : 0;
+    }
+
+    /**
+     * Lightweight scoped summary for /history KPIs (avoids hydrating full overview() on every page load).
+     *
+     * @return array{total_sessions: int, total_seconds: int}
+     */
+    public function historySummary(?int $bookId = null): array
+    {
+        if ($bookId !== null) {
+            $stmt = $this->pdo->prepare(
+                'SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_seconds), 0) AS total_sec FROM `reading_history` WHERE book_id = :book_id'
+            );
+            $stmt->execute([':book_id' => $bookId]);
+        } else {
+            $stmt = $this->pdo->query(
+                'SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_seconds), 0) AS total_sec FROM `reading_history`'
+            );
+        }
+        $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
+        return [
+            'total_sessions' => (int) ($row['cnt'] ?? 0),
+            'total_seconds' => (int) ($row['total_sec'] ?? 0),
+        ];
+    }
+
     /**
      * @return list<array<string, mixed>>
      */
-    public function listRecentHistory(int $limit = 60, ?int $bookId = null): array
+    public function listRecentHistory(int $limit = 60, ?int $bookId = null, int $offset = 0): array
     {
         $limit = max(1, min(200, $limit));
+        $offset = max(0, $offset);
         $sql = 'SELECT rh.id, rh.book_id, rh.book_file_id, rh.format, rh.opened_at, rh.ended_at,
                        rh.duration_seconds, rh.progress_start, rh.progress_end,
                        b.title AS book_title, b.cover_storage_key, b.reading_status
@@ -174,7 +214,7 @@ final class StatsRepository
             $sql .= ' WHERE rh.book_id = :book_id';
             $params[':book_id'] = $bookId;
         }
-        $sql .= ' ORDER BY rh.opened_at DESC, rh.id DESC LIMIT ' . $limit;
+        $sql .= " ORDER BY rh.opened_at DESC, rh.id DESC LIMIT {$limit} OFFSET {$offset}";
 
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);

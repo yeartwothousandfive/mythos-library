@@ -551,6 +551,33 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
             </article>
         <?php endforeach; ?>
     </section>
+
+    <?php if (($totalPages ?? 1) > 1): ?>
+        <?php
+        $pg = (int) ($page ?? 1);
+        $tp = (int) ($totalPages ?? 1);
+        $baseQs = (string) ($currentQueryString ?? '');
+        $buildPageUrl = static function (int $targetPage) use ($baseQs): string {
+            $sep = $baseQs !== '' ? '&' : '';
+            $qs = $baseQs . ($targetPage > 1 ? $sep . 'page=' . $targetPage : '');
+            return '/library' . ($qs !== '' ? '?' . $qs : '');
+        };
+        ?>
+        <nav class="pagination-bar" aria-label="Bookshelf pagination">
+            <span class="pagination-info">
+                Page <?= $e((string) $pg) ?> of <?= $e((string) $tp) ?>
+                (<?= $e((string) $bookCount) ?> book<?= $bookCount === 1 ? '' : 's' ?>)
+            </span>
+            <div class="pagination-actions">
+                <?php if ($pg > 1): ?>
+                    <a href="<?= $e($buildPageUrl($pg - 1)) ?>" class="btn btn-outline btn-sm">&larr; Previous</a>
+                <?php endif; ?>
+                <?php if ($pg < $tp): ?>
+                    <a href="<?= $e($buildPageUrl($pg + 1)) ?>" class="btn btn-outline btn-sm">Next &rarr;</a>
+                <?php endif; ?>
+            </div>
+        </nav>
+    <?php endif; ?>
 <?php endif; ?>
 
 <?php if ($bookCount > 0): ?>
@@ -562,7 +589,7 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
             <div id="bulk-hidden-ids"></div>
 
             <div class="bulk-bar-summary">
-                <strong id="bulk-selected-count">0 selected</strong>
+                <strong id="bulk-selected-count" aria-live="polite">0 selected</strong>
                 <button type="button" class="btn btn-ghost btn-sm" id="bulk-select-all-btn">Select All</button>
                 <button type="button" class="btn btn-ghost btn-sm" id="bulk-clear-btn">Clear</button>
             </div>
@@ -584,21 +611,21 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
                     <option value="delete">Delete Permanently…</option>
                 </select>
 
-                <select id="bulk-param-status" name="status" class="shelf-select bulk-param" hidden>
+                <select id="bulk-param-status" name="status" aria-label="Target reading status" class="shelf-select bulk-param" hidden>
                     <?php foreach (FileValidator::READING_STATUSES as $st): ?>
                         <option value="<?= $e($st) ?>"><?= $e(FileValidator::readingStatusLabel($st)) ?></option>
                     <?php endforeach; ?>
                 </select>
 
                 <?php if ($facets['collections'] !== []): ?>
-                    <select id="bulk-param-collection" name="collection_id" class="shelf-select bulk-param" hidden>
+                    <select id="bulk-param-collection" name="collection_id" aria-label="Target collection" class="shelf-select bulk-param" hidden>
                         <?php foreach ($facets['collections'] as $col): ?>
                             <option value="<?= $e((string) $col['id']) ?>"><?= $e((string) $col['name']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 <?php endif; ?>
 
-                <input type="text" id="bulk-param-series" name="series_name" list="bulk-series-list"
+                <input type="text" id="bulk-param-series" name="series_name" aria-label="Series name" list="bulk-series-list"
                        class="shelf-select bulk-param" placeholder="Series name (empty clears)" maxlength="255" hidden>
                 <datalist id="bulk-series-list">
                     <?php foreach ($seriesNames as $sName): ?>
@@ -606,10 +633,10 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
                     <?php endforeach; ?>
                 </datalist>
 
-                <input type="text" id="bulk-param-tags" name="tags" class="shelf-select bulk-param"
+                <input type="text" id="bulk-param-tags" name="tags" aria-label="Tags to add" class="shelf-select bulk-param"
                        placeholder="Comma-separated tags" maxlength="400" hidden>
 
-                <input type="text" id="bulk-param-genres" name="genres" class="shelf-select bulk-param"
+                <input type="text" id="bulk-param-genres" name="genres" aria-label="Genres to add" class="shelf-select bulk-param"
                        placeholder="Comma-separated genres" maxlength="400" hidden>
 
                 <button type="submit" id="bulk-apply-btn" class="btn btn-primary btn-sm" disabled>Apply</button>

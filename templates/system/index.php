@@ -260,9 +260,9 @@ $overallClass = match ($overall) {
             <h2 class="section-heading">Atomic Database Restore</h2>
         </div>
         <p class="muted-text">
-            Restores all 17 library tables from a verified Mythos snapshot in a single atomic transaction while keeping
+            Restores all 18 library tables from a verified Mythos snapshot in a single atomic transaction while keeping
             your active PIN session intact. If verification fails, the database is untouched. Book &amp; cover binary
-            objects remain in your private R2 bucket (back up R2 separately via `rclone` as documented in
+            objects remain in your private R2 bucket (back up R2 separately via <code>rclone</code> as documented in
             <code>docs/BACKUP_RESTORE.md</code>).
         </p>
 
@@ -323,7 +323,10 @@ $overallClass = match ($overall) {
                     <span>Run Storage Audit</span>
                 </button>
             </form>
-            <form method="post" action="/system/storage/prune" class="inline-form">
+            <form method="post" action="/system/storage/prune" class="inline-form"
+                  data-confirm-title="Prune Orphaned Storage Objects?"
+                  data-confirm-message="Permanently delete unreferenced objects under books/ and covers/ that are older than 1 hour?"
+                  data-confirm-accept="Prune Orphans">
                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                 <button type="submit" class="btn btn-ghost btn-sm"<?= !$storageConfigured ? ' disabled' : '' ?>>
                     <?= Icons::svg('trash', 'icon icon-sm') ?>
@@ -416,7 +419,10 @@ $overallClass = match ($overall) {
                     <span>Register Webhook</span>
                 </button>
             </form>
-            <form method="post" action="/system/telegram/remove" class="inline-form">
+            <form method="post" action="/system/telegram/remove" class="inline-form"
+                  data-confirm-title="Remove Telegram Webhook?"
+                  data-confirm-message="Disconnect your Telegram bot from this library? Forwarded files will no longer be imported until re-registered."
+                  data-confirm-accept="Remove Webhook">
                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                 <button type="submit" class="btn btn-ghost btn-sm"<?= !$telegramHasToken ? ' disabled' : '' ?>>
                     <?= Icons::svg('x', 'icon icon-sm') ?>
@@ -500,7 +506,7 @@ $overallClass = match ($overall) {
             <h2 id="offline-storage-heading" class="section-heading">Offline Device Storage (This Browser)</h2>
             <p class="muted-text">
                 Books are only stored locally on this device when you explicitly tap <strong>Pin Offline</strong> on a book&rsquo;s page.
-                All routes stay behind your 6-digit PIN session.
+                Note: pinned files live in this browser&rsquo;s IndexedDB for offline reading on this device; use <strong>Clear All Offline Data</strong> on shared devices.
             </p>
         </div>
         <div class="page-head-actions">
@@ -526,6 +532,97 @@ $overallClass = match ($overall) {
         </div>
     </dl>
 
-    <div id="offline-storage-message" class="field-hint mt-sm" hidden></div>
+    <div id="offline-storage-message" class="field-hint mt-sm" role="status" aria-live="polite" hidden></div>
     <ul id="offline-pinned-list" class="preflight-list mt-1" hidden></ul>
+</section>
+
+<!-- Security Audit Log -->
+<?php $auditRows = is_array($auditLogs ?? null) ? $auditLogs : []; ?>
+<section class="card system-panel" id="security-audit-log-panel" aria-labelledby="audit-log-heading">
+    <div class="system-panel-head">
+        <div>
+            <h2 id="audit-log-heading" class="section-heading">Security Audit Log</h2>
+            <p class="muted-text">
+                Recent authentication, deletion, backup, and webhook events recorded server-side (latest 25 entries; IPs are keyed-HMAC hashed and secrets are never logged).
+            </p>
+        </div>
+    </div>
+
+    <?php if ($auditRows === []): ?>
+        <p class="muted-text">No security audit events recorded yet.</p>
+    <?php else: ?>
+        <div class="audit-log-table-wrap">
+            <table class="audit-log-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Time</th>
+                        <th scope="col">Event</th>
+                        <th scope="col">Outcome</th>
+                        <th scope="col">Target</th>
+                        <th scope="col">Request ID</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($auditRows as $ev): ?>
+                        <?php
+                        $evOutcome = (string) ($ev['outcome'] ?? 'ok');
+                        $evClass = match ($evOutcome) {
+                            'ok' => 'status-pill-pass',
+                            'denied', 'blocked', 'error', 'invalid' => 'status-pill-fail',
+                            default => 'status-pill-warn',
+                        };
+                        $evTs = (string) ($ev['created_at'] ?? '');
+                        ?>
+                        <tr>
+                            <td><time datetime="<?= $e($evTs) ?>" data-utc="<?= $e($evTs) ?>"><?= $e($evTs) ?> UTC</time></td>
+                            <td><code><?= $e((string) ($ev['event_type'] ?? '')) ?></code></td>
+                            <td><span class="<?= $evClass ?>"><?= $e(strtoupper($evOutcome)) ?></span></td>
+                            <td><?= !empty($ev['target']) ? $e((string) $ev['target']) : '&mdash;' ?></td>
+                            <td><code><?= $e(substr((string) ($ev['request_id'] ?? ''), 0, 12)) ?></code></td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    <?php endif; ?>
+</section>
+
+<!-- Privacy, Data Handling & Complete Library Erasure -->
+<section class="card system-panel system-danger-zone" id="privacy-data-panel" aria-labelledby="privacy-data-heading">
+    <h2 id="privacy-data-heading" class="section-heading">Privacy, External Services &amp; Data Control</h2>
+    <p class="muted-text">
+        Mythos Library is a self-hosted personal archive with <strong>zero analytics, zero tracking scripts, and zero third-party ads</strong>.
+        Optional outbound network calls occur only when you invoke them:
+    </p>
+    <ul class="privacy-disclosure-list">
+        <li><strong>Metadata Lookup (Google Books &amp; Open Library):</strong> Only sends the title, author, or ISBN you explicitly search on the Edit Book screen.</li>
+        <li><strong>Cloudflare R2 &amp; TiDB / MySQL:</strong> Stores your encrypted-in-transit library metadata and private book binaries under your own cloud accounts.</li>
+        <li><strong>Telegram Bot Ingestion (optional):</strong> Receives files you forward to your private Telegram bot and replies via Telegram Bot API.</li>
+        <li><strong>Open-Source Notices:</strong> Vendored reader engines (PDF.js Apache-2.0, Foliate-js MIT, zip.js BSD-3-Clause, fflate MIT) and Lucide icons (ISC) are documented in <code>public/assets/vendor/THIRD_PARTY_LICENSES.md</code>.</li>
+    </ul>
+
+    <details class="mt-1">
+        <summary class="field-label">Danger Zone: Erase Entire Library Data &amp; Stored Files</summary>
+        <p class="muted-text mt-sm">
+            Permanently deletes all 18 library tables (books, annotations, reading history, collections, settings) and removes all book &amp; cover files from storage.
+            Download a backup snapshot first if you want a copy.
+        </p>
+        <form method="post" action="/system/library/erase" class="system-form mt-sm">
+            <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
+            <label class="checkbox-label">
+                <input type="checkbox" name="confirm_erase" value="1" required>
+                <span>I understand this permanently erases my entire library and cannot be undone.</span>
+            </label>
+            <label class="field-label" for="erase-confirm-phrase">Type <strong>ERASE</strong> to confirm</label>
+            <input type="text" id="erase-confirm-phrase" name="confirm_phrase" class="input-control" placeholder="ERASE" autocomplete="off" required>
+            <label class="field-label" for="erase-confirm-pin">Confirm your 6-digit PIN</label>
+            <input type="password" id="erase-confirm-pin" name="confirm_pin" class="input-control" inputmode="numeric" pattern="\d{6}" maxlength="6" autocomplete="off" required>
+            <div>
+                <button type="submit" class="btn btn-danger btn-sm">
+                    <?= Icons::svg('trash', 'icon icon-sm') ?>
+                    <span>Erase Entire Library</span>
+                </button>
+            </div>
+        </form>
+    </details>
 </section>

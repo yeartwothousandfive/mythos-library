@@ -59,20 +59,9 @@ final class SmartShelfRepository
         $out = [];
         foreach ($rows as $row) {
             $item = $this->hydrateRow($row);
-            $matched = $books->queryBooks($item['rules'], $item['sort_order']);
-            $item['book_count'] = count($matched);
-            $covers = [];
-            foreach ($matched as $b) {
-                $covers[] = [
-                    'id' => (int) $b['id'],
-                    'title' => (string) $b['title'],
-                    'has_cover' => !empty($b['cover_storage_key']),
-                ];
-                if (count($covers) >= 4) {
-                    break;
-                }
-            }
-            $item['cover_books'] = $covers;
+            $summary = $books->queryBookPreviewSummary($item['rules'], $item['sort_order'], 4);
+            $item['book_count'] = $summary['count'];
+            $item['cover_books'] = $summary['covers'];
             $out[] = $item;
         }
 

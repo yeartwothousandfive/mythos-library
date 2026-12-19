@@ -32,7 +32,19 @@ final class Database
             PDO::ATTR_TIMEOUT => 15,
         ];
 
+        // Return matched row counts on UPDATE (prevents false 0-row fallback INSERTs on MySQL/TiDB)
+        if (defined('Pdo\\Mysql::ATTR_FOUND_ROWS')) {
+            $options[\Pdo\Mysql::ATTR_FOUND_ROWS] = true;
+        } elseif (defined('PDO::MYSQL_ATTR_FOUND_ROWS')) {
+            $options[PDO::MYSQL_ATTR_FOUND_ROWS] = true;
+        }
+
         $sslCa = $config->resolveDbSslCa();
+        if ($config->requiresDbTls() && ($sslCa === '' || !is_file($sslCa) || !is_readable($sslCa))) {
+            throw new \RuntimeException(
+                'Database TLS is required (DB_SSL_CA / TiDB port 4000) but no readable CA certificate bundle was found.'
+            );
+        }
         if ($sslCa !== '') {
             if (defined('Pdo\\Mysql::ATTR_SSL_CA')) {
                 $options[\Pdo\Mysql::ATTR_SSL_CA] = $sslCa;
@@ -57,8 +69,8 @@ final class Database
                 // Keep all DATETIME / CURRENT_TIMESTAMP operations strictly UTC across Render & TiDB
                 try {
                     $pdo->exec("SET time_zone = '+00:00'");
-                } catch (PDOException) {
-                    // Ignore if a restricted proxy disallows session time_zone
+                } catch (PDOException $tzEx) {
+                    Logger::warning('db.timezone_fallback', $tzEx->getMessage());
                 }
                 self::$instance = $pdo;
                 return self::$instance;

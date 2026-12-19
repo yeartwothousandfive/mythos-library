@@ -67,7 +67,7 @@ $volStr = $book['series_volume'] !== null
         </select>
         <button type="button" id="metadata-lookup-btn" class="btn btn-primary btn-sm">Search Online</button>
     </div>
-    <div id="metadata-lookup-status" class="field-hint mt-sm" hidden></div>
+    <div id="metadata-lookup-status" class="field-hint mt-sm" role="status" aria-live="polite" hidden></div>
     <div id="metadata-lookup-results" class="metadata-results-grid" hidden></div>
 </section>
 

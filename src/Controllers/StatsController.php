@@ -61,7 +61,7 @@ final class StatsController extends BaseController
     }
 
     /**
-     * GET /history — Full Reading History Timeline.
+     * GET /history — Full Reading History Timeline (paginated).
      */
     public function history(Request $request): Response
     {
@@ -71,8 +71,14 @@ final class StatsController extends BaseController
             $bookId = null;
         }
 
-        $sessions = $this->stats->listRecentHistory(100, $bookId);
-        $overview = $this->stats->overview();
+        $perPage = 50;
+        $summary = $this->stats->historySummary($bookId);
+        $totalSessions = $summary['total_sessions'];
+        $totalPages = max(1, (int) ceil($totalSessions / $perPage));
+        $page = min($this->parsePage($request->query('page')), $totalPages);
+        $offset = ($page - 1) * $perPage;
+
+        $sessions = $this->stats->listRecentHistory($perPage, $bookId, $offset);
 
         $html = $this->view->render('stats/history', [
             'pageTitle' => ($filterBook !== null ? $filterBook['title'] . ' — ' : '') . 'Reading History — Mythos Library',
@@ -83,8 +89,14 @@ final class StatsController extends BaseController
             'sessionIdleMinutes' => $this->config->sessionIdleMinutes(),
             'flashes' => Flash::consume(),
             'sessions' => $sessions,
+            'page' => $page,
+            'totalPages' => $totalPages,
+            'totalSessions' => $totalSessions,
             'filterBook' => $filterBook,
-            'readingSummary' => $overview['reading'],
+            'readingSummary' => [
+                'total_sessions' => $summary['total_sessions'],
+                'total_seconds' => $summary['total_seconds'],
+            ],
         ], 'layouts/base');
 
         return Response::html($html);

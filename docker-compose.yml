@@ -2,7 +2,7 @@ services:
   app:
     build: .
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     env_file:
       - .env
     environment:
@@ -21,7 +21,7 @@ services:
       MARIADB_PASSWORD: localdevpassword
       MARIADB_ROOT_PASSWORD: localrootpassword
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - mythos_db_data:/var/lib/mysql
     healthcheck:

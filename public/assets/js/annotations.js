@@ -25,7 +25,10 @@
     // Notebook book filter auto-submit
     const bookFilter = document.getElementById('notebook-book-filter');
     if (bookFilter && bookFilter.form) {
-        bookFilter.addEventListener('change', () => bookFilter.form.submit());
+        bookFilter.addEventListener('change', () => {
+            window.__mythosMarkInternalNavigation?.();
+            bookFilter.form.submit();
+        });
     }
 
     // Shared dialog wiring for editing highlights, notes & bookmarks
@@ -69,8 +72,8 @@
     document.querySelectorAll('[data-edit-highlight]').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (!hlDialog || !hlForm) return;
-            const bookId = btn.getAttribute('data-book-id') || '';
-            const itemId = btn.getAttribute('data-item-id') || '';
+            const bookId = encodeURIComponent(btn.getAttribute('data-book-id') || '');
+            const itemId = encodeURIComponent(btn.getAttribute('data-item-id') || '');
             hlForm.action = `/api/books/${bookId}/highlights/${itemId}/update`;
             if (hlQuote) hlQuote.textContent = btn.getAttribute('data-quote') || '';
             if (hlColor) hlColor.value = btn.getAttribute('data-color') || 'amber';
@@ -90,8 +93,8 @@
     document.querySelectorAll('[data-edit-note]').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (!noteDialog || !noteForm) return;
-            const bookId = btn.getAttribute('data-book-id') || '';
-            const itemId = btn.getAttribute('data-item-id') || '';
+            const bookId = encodeURIComponent(btn.getAttribute('data-book-id') || '');
+            const itemId = encodeURIComponent(btn.getAttribute('data-item-id') || '');
             noteForm.action = `/api/books/${bookId}/notes/${itemId}/update`;
             if (noteHeading) noteHeading.value = btn.getAttribute('data-title') || '';
             if (noteBody) noteBody.value = btn.getAttribute('data-body') || '';
@@ -109,8 +112,8 @@
     document.querySelectorAll('[data-edit-bookmark]').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (!bmDialog || !bmForm) return;
-            const bookId = btn.getAttribute('data-book-id') || '';
-            const itemId = btn.getAttribute('data-item-id') || '';
+            const bookId = encodeURIComponent(btn.getAttribute('data-book-id') || '');
+            const itemId = encodeURIComponent(btn.getAttribute('data-item-id') || '');
             bmForm.action = `/api/books/${bookId}/bookmarks/${itemId}/update`;
             if (bmLabel) bmLabel.value = btn.getAttribute('data-label') || '';
             if (bmReturn) bmReturn.value = btn.getAttribute('data-return-to') || '/annotations';

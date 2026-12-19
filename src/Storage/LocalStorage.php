@@ -43,12 +43,14 @@ final class LocalStorage implements StorageInterface
     public function presignPut(string $key, string $contentType, int $contentLength, int $expiresSeconds = 900): array
     {
         $expiresAt = time() + max(60, min(3600, $expiresSeconds));
-        $sig = $this->signToken('PUT', $key, $expiresAt, $contentType);
+        $maxBytes = max(1, $contentLength);
+        $sig = $this->signToken('PUT', $key, $expiresAt, $contentType, $maxBytes);
 
         $query = http_build_query([
             'key' => $key,
             'expires' => (string) $expiresAt,
             'ct' => $contentType,
+            'len' => (string) $maxBytes,
             'sig' => $sig,
         ]);
 
@@ -62,12 +64,17 @@ final class LocalStorage implements StorageInterface
         ];
     }
 
-    public function verifySignedPut(string $key, int $expiresAt, string $contentType, string $signature): bool
-    {
+    public function verifySignedPut(
+        string $key,
+        int $expiresAt,
+        string $contentType,
+        string $signature,
+        ?int $expectedLength = null
+    ): bool {
         if ($expiresAt < time()) {
             return false;
         }
-        $expected = $this->signToken('PUT', $key, $expiresAt, $contentType);
+        $expected = $this->signToken('PUT', $key, $expiresAt, $contentType, $expectedLength);
         return hash_equals($expected, $signature);
     }
 
@@ -153,6 +160,30 @@ final class LocalStorage implements StorageInterface
         }
     }
 
+    public function putObjectFromFile(string $key, string $localPath, string $contentType): void
+    {
+        if (!is_file($localPath) || !is_readable($localPath)) {
+            throw new RuntimeException('Source file for local storage upload is missing or unreadable.');
+        }
+        $path = $this->resolvePath($key);
+        $dir = dirname($path);
+        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new RuntimeException('Failed to create local storage directory.');
+        }
+        if (!copy($localPath, $path)) {
+            throw new RuntimeException('Failed to copy file into local storage.');
+        }
+    }
+
+    /**
+     * Returns the safe absolute filesystem path for a stored object if it exists.
+     */
+    public function localPathForKey(string $key): ?string
+    {
+        $path = $this->resolvePath($key);
+        return is_file($path) ? $path : null;
+    }
+
     public function deleteObject(string $key): bool
     {
         $path = $this->resolvePath($key);
@@ -206,9 +237,18 @@ final class LocalStorage implements StorageInterface
         return $objects;
     }
 
-    private function signToken(string $method, string $key, int $expiresAt, string $contentType): string
-    {
-        return hash_hmac('sha256', "{$method}\n{$key}\n{$expiresAt}\n{$contentType}", $this->signingSecret);
+    private function signToken(
+        string $method,
+        string $key,
+        int $expiresAt,
+        string $contentType,
+        ?int $contentLength = null
+    ): string {
+        $payload = "{$method}\n{$key}\n{$expiresAt}\n{$contentType}";
+        if ($contentLength !== null) {
+            $payload .= "\n{$contentLength}";
+        }
+        return hash_hmac('sha256', $payload, $this->signingSecret);
     }
 
     private function resolvePath(string $key): string
@@ -217,6 +257,17 @@ final class LocalStorage implements StorageInterface
         if ($clean === '' || str_contains($clean, '..') || str_contains($clean, "\0")) {
             throw new RuntimeException('Invalid storage key.');
         }
-        return $this->baseDir . '/' . $clean;
+        $candidate = $this->baseDir . '/' . $clean;
+        $realBase = realpath($this->baseDir);
+        if ($realBase !== false) {
+            $realTarget = realpath($candidate);
+            if ($realTarget !== false) {
+                $prefix = rtrim($realBase, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+                if (!str_starts_with($realTarget, $prefix) && $realTarget !== $realBase) {
+                    throw new RuntimeException('Storage key escapes base directory.');
+                }
+            }
+        }
+        return $candidate;
     }
 }

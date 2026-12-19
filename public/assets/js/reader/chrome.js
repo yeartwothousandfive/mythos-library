@@ -69,11 +69,26 @@ export function showError(title, text) {
 
 /* ------------------------------------------------------------------ sheets */
 
+const SHEET_FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const sheetLastTrigger = new WeakMap();
+
+function getSheetFocusables(root) {
+    return Array.from(root.querySelectorAll(SHEET_FOCUSABLE))
+        .filter((el) => !el.closest('[hidden]') && el.offsetParent !== null);
+}
+
 export function openSheet(root) {
     if (!root) return;
     onHideSelectionCb();
+    if (document.activeElement instanceof HTMLElement && !root.contains(document.activeElement)) {
+        sheetLastTrigger.set(root, document.activeElement);
+    }
     root.hidden = false;
-    requestAnimationFrame(() => root.classList.add('is-open'));
+    requestAnimationFrame(() => {
+        root.classList.add('is-open');
+        const first = getSheetFocusables(root)[0];
+        first?.focus({ preventScroll: true });
+    });
     showChrome(true);
 }
 
@@ -83,6 +98,10 @@ export function closeSheet(root) {
     window.setTimeout(() => {
         if (!root.classList.contains('is-open')) root.hidden = true;
     }, 240);
+    const trigger = sheetLastTrigger.get(root);
+    if (trigger && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+    }
     scheduleHideChrome(2500);
 }
 
@@ -168,11 +187,18 @@ export function markCurrentToc(key) {
     let current = null;
     $('toc-list').querySelectorAll('.toc-item').forEach((el) => {
         const item = tocItems[Number(el.dataset.tocIndex)];
-        const isCurrent = item && item.key === key;
-        el.classList.toggle('is-current', Boolean(isCurrent));
-        if (isCurrent) current = el;
+        const isCurrent = Boolean(item && item.key === key);
+        el.classList.toggle('is-current', isCurrent);
+        if (isCurrent) {
+            el.dataset.current = '1';
+            el.setAttribute('aria-current', 'location');
+            current = el;
+        } else {
+            delete el.dataset.current;
+            el.removeAttribute('aria-current');
+        }
     });
-    if (current) current.dataset.current = '1';
+    return current;
 }
 
 /* ------------------------------------------------------------------ wiring */
@@ -222,12 +248,27 @@ export function initChrome({ onHideSelection } = {}) {
     });
 
     document.addEventListener('keydown', (event) => {
+        const openSheets = document.querySelectorAll('.rs-root.is-open');
+        const activeSheet = openSheets.length > 0 ? openSheets[openSheets.length - 1] : null;
         if (event.key === 'Escape') {
-            const open = document.querySelectorAll('.rs-root.is-open');
-            if (open.length > 0) {
-                closeSheet(open[open.length - 1]);
+            if (activeSheet) {
+                closeSheet(activeSheet);
             } else {
                 onHideSelectionCb();
+            }
+            return;
+        }
+        if (event.key === 'Tab' && activeSheet) {
+            const focusables = getSheetFocusables(activeSheet);
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
             }
         }
     });

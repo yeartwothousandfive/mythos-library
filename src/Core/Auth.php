@@ -10,16 +10,24 @@ use PDO;
 final class Auth
 {
     private const COOKIE_NAME = 'mythos_session';
+    private const HOST_COOKIE_NAME = '__Host-mythos_session';
 
     private Config $config;
     private PDO $pdo;
     private RateLimiter $rateLimiter;
+    private ?AuditLogger $audit;
 
-    public function __construct(Config $config, PDO $pdo, RateLimiter $rateLimiter)
+    public function __construct(Config $config, PDO $pdo, RateLimiter $rateLimiter, ?AuditLogger $audit = null)
     {
         $this->config = $config;
         $this->pdo = $pdo;
         $this->rateLimiter = $rateLimiter;
+        $this->audit = $audit;
+    }
+
+    public function cookieName(bool $isHttps): string
+    {
+        return ($this->config->isProduction() && $isHttps) ? self::HOST_COOKIE_NAME : self::COOKIE_NAME;
     }
 
     public function startSession(bool $isHttps): void
@@ -31,7 +39,7 @@ final class Auth
         $handler = new DbSessionHandler($this->pdo, $this->config->sessionIdleSeconds());
         session_set_save_handler($handler, true);
 
-        session_name(self::COOKIE_NAME);
+        session_name($this->cookieName($isHttps));
         session_set_cookie_params([
             'lifetime' => 0, // Ephemeral session cookie (browser discards on close)
             'path' => '/',
@@ -44,19 +52,27 @@ final class Auth
         session_start();
     }
 
-    public function isAuthenticated(): bool
+    public function isAuthenticated(?int $now = null): bool
     {
         if (($_SESSION['authenticated'] ?? false) !== true) {
             return false;
         }
 
+        $now ??= time();
         $lastActivity = (int) ($_SESSION['last_activity'] ?? 0);
-        if ($lastActivity <= 0 || (time() - $lastActivity) > $this->config->sessionIdleSeconds()) {
+        if ($lastActivity <= 0 || ($now - $lastActivity) > $this->config->sessionIdleSeconds()) {
             $this->lock();
             return false;
         }
 
-        $_SESSION['last_activity'] = time();
+        // Enforce absolute maximum session lifetime even if kept alive by heartbeats
+        $authenticatedAt = (int) ($_SESSION['authenticated_at'] ?? 0);
+        if ($authenticatedAt > 0 && ($now - $authenticatedAt) > $this->config->sessionMaxSeconds()) {
+            $this->lock();
+            return false;
+        }
+
+        $_SESSION['last_activity'] = $now;
         return true;
     }
 
@@ -95,10 +111,22 @@ final class Auth
 
         $pin = trim($pin);
         $validFormat = preg_match('/^\d{6}$/', $pin) === 1;
-        $verified = $validFormat && password_verify($pin, $pinHash);
+        // Always run password_verify() to avoid format-based timing side-channels
+        $hashMatch = password_verify($validFormat ? $pin : '000000', $pinHash);
+        $verified = $validFormat && $hashMatch;
 
         if (!$verified) {
             $failure = $this->rateLimiter->recordFailure($clientIp);
+            $this->audit?->record(
+                $failure['locked_seconds'] > 0 ? 'auth.lockout' : 'auth.login_failed',
+                'denied',
+                $clientIp,
+                null,
+                [
+                    'failed_count' => $failure['failed_count'],
+                    'locked_seconds' => $failure['locked_seconds'],
+                ]
+            );
             // Small randomized delay slows automated guessing without harming UX
             usleep(random_int(150000, 350000));
 
@@ -135,6 +163,8 @@ final class Auth
             'last_activity' => time(),
         ];
         Csrf::regenerate();
+
+        $this->audit?->record('auth.login', 'ok', $clientIp);
 
         return ['ok' => true];
     }

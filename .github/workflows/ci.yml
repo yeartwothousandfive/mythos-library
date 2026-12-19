@@ -6,9 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   lint-and-sqlite:
-    name: PHP/JS Lint & SQLite Tests
+    name: PHP/JS Lint, Hygiene & Unit/SQLite Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,7 +20,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo, pdo_mysql, pdo_sqlite, zip, mbstring, curl, openssl
+          extensions: pdo, pdo_mysql, pdo_sqlite, zip, mbstring, curl, openssl, zlib
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -37,7 +40,7 @@ jobs:
             node --input-type=module --check < "$f"
           done
 
-      - name: CSP template hygiene check (no inline scripts or styles)
+      - name: CSP & XSS template hygiene check (no inline scripts, styles, or event handlers)
         run: |
           php -r '
             $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("templates"));
@@ -49,15 +52,19 @@ jobs:
               if (preg_match("/<style\b/i", $stripped)) $errors[] = $file->getPathname() . ": inline <style> tag";
               if (preg_match("/\sstyle\s*=/i", $stripped)) $errors[] = $file->getPathname() . ": inline style= attribute";
               if (preg_match("/<script\b[^>]*>(?!\s*<\/script>)/i", $stripped)) $errors[] = $file->getPathname() . ": inline <script> body";
+              if (preg_match("/\son[a-z]+\s*=/i", $stripped)) $errors[] = $file->getPathname() . ": inline on*= event handler";
             }
             if ($errors !== []) {
               fwrite(STDERR, implode("\n", $errors) . "\n");
               exit(1);
             }
-            echo "CSP template hygiene: OK\n";
+            echo "CSP/XSS template hygiene: OK\n";
           '
 
-      - name: Run automated test suite (SQLite)
+      - name: Run frontend JS unit & regression tests
+        run: node --test tests/js/*.test.mjs
+
+      - name: Run automated PHP test suite (SQLite)
         run: php tests/run.php
 
   mysql8-integration:
@@ -83,7 +90,18 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo, pdo_mysql, zip, mbstring, curl, openssl
+          extensions: pdo, pdo_mysql, zip, mbstring, curl, openssl, zlib
+
+      - name: Verify double-run migration idempotency on MySQL 8
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_NAME: mythos_test
+          DB_USER: root
+          DB_PASS: mythos_ci_root
+        run: |
+          php bin/migrate.php
+          php bin/migrate.php
 
       - name: Run full test suite against MySQL 8 (migrations + ONLY_FULL_GROUP_BY)
         env:
@@ -93,10 +111,31 @@ jobs:
         run: php tests/run.php
 
   docker-build:
-    name: Docker Image Build Check
+    name: Docker Image Build & Runtime Smoke Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Build production Docker image
         run: docker build -t mythos-library:ci .
+
+      - name: Verify non-root container starts & serves /health
+        run: |
+          docker run -d --name mythos-smoke -p 127.0.0.1:18080:8080 \
+            -e APP_ENV=local -e PORT=8080 -e AUTO_MIGRATE=false \
+            mythos-library:ci
+          trap 'docker rm -f mythos-smoke >/dev/null 2>&1 || true' EXIT
+          USER_ID="$(docker exec mythos-smoke id -u)"
+          if [ "$USER_ID" = "0" ]; then
+            echo "ERROR: Container is running as root!" >&2
+            exit 1
+          fi
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:18080/health | grep -q '"status":"ok"'; then
+              echo "Container runtime smoke test: OK (uid=$USER_ID)"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mythos-smoke
+          exit 1

@@ -70,13 +70,13 @@ $backHref = $backHref ?? null;
             </a>
 
             <nav class="main-nav" aria-label="Primary navigation">
-                <a href="/library" class="nav-link<?= $activeNav === 'library' ? ' is-active' : '' ?>">Bookshelf</a>
+                <a href="/library" class="nav-link<?= $activeNav === 'library' ? ' is-active' : '' ?>"<?= $activeNav === 'library' ? ' aria-current="page"' : '' ?>>Bookshelf</a>
                 <a href="/reading" class="nav-link">Continue Reading</a>
-                <a href="/collections" class="nav-link<?= $activeNav === 'collections' ? ' is-active' : '' ?>">Collections</a>
-                <a href="/annotations" class="nav-link<?= $activeNav === 'annotations' ? ' is-active' : '' ?>">Notebook</a>
-                <a href="/manage" class="nav-link<?= $activeNav === 'manage' ? ' is-active' : '' ?>">Manage Books</a>
-                <a href="/stats" class="nav-link<?= $activeNav === 'stats' ? ' is-active' : '' ?>">Statistics</a>
-                <a href="/system" class="nav-link<?= $activeNav === 'system' ? ' is-active' : '' ?>">System</a>
+                <a href="/collections" class="nav-link<?= $activeNav === 'collections' ? ' is-active' : '' ?>"<?= $activeNav === 'collections' ? ' aria-current="page"' : '' ?>>Collections</a>
+                <a href="/annotations" class="nav-link<?= $activeNav === 'annotations' ? ' is-active' : '' ?>"<?= $activeNav === 'annotations' ? ' aria-current="page"' : '' ?>>Notebook</a>
+                <a href="/manage" class="nav-link<?= $activeNav === 'manage' ? ' is-active' : '' ?>"<?= $activeNav === 'manage' ? ' aria-current="page"' : '' ?>>Manage Books</a>
+                <a href="/stats" class="nav-link<?= $activeNav === 'stats' ? ' is-active' : '' ?>"<?= $activeNav === 'stats' ? ' aria-current="page"' : '' ?>>Statistics</a>
+                <a href="/system" class="nav-link<?= $activeNav === 'system' ? ' is-active' : '' ?>"<?= $activeNav === 'system' ? ' aria-current="page"' : '' ?>>System</a>
             </nav>
 
             <div class="topbar-actions">
@@ -133,7 +133,7 @@ $backHref = $backHref ?? null;
             <?= Icons::svg('plus-circle', 'icon tab-icon') ?>
             <span class="tab-label">Add</span>
         </a>
-        <button type="button" class="tab" id="more-open" aria-haspopup="dialog" aria-controls="more-sheet">
+        <button type="button" class="tab" id="more-open" aria-haspopup="dialog" aria-controls="more-sheet" aria-expanded="false">
             <?= Icons::svg('more', 'icon tab-icon') ?>
             <span class="tab-label">More</span>
         </button>
@@ -144,7 +144,10 @@ $backHref = $backHref ?? null;
         <div class="sheet-scrim" data-sheet-close></div>
         <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title">
             <div class="sheet-handle" aria-hidden="true"></div>
-            <h2 class="sheet-title" id="more-sheet-title">More</h2>
+            <div class="sheet-header">
+                <h2 class="sheet-title" id="more-sheet-title">More</h2>
+                <button type="button" class="btn btn-ghost btn-sm" data-sheet-close aria-label="Close menu">Close</button>
+            </div>
 
             <ul class="sheet-list">
                 <li>
@@ -226,5 +229,17 @@ $backHref = $backHref ?? null;
             </ul>
         </div>
     </div>
+
+    <!-- Reusable accessible confirmation modal for destructive actions -->
+    <dialog id="mythos-confirm-dialog" class="confirm-dialog" aria-labelledby="mythos-confirm-title">
+        <div class="dialog-inner">
+            <h2 id="mythos-confirm-title" class="dialog-title">Confirm Action</h2>
+            <p id="mythos-confirm-message" class="dialog-text">Are you sure you want to continue?</p>
+            <div class="dialog-actions">
+                <button type="button" class="btn btn-outline" data-confirm-close>Cancel</button>
+                <button type="button" class="btn btn-danger" id="mythos-confirm-accept">Confirm</button>
+            </div>
+        </div>
+    </dialog>
 </body>
 </html>

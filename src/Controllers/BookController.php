@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
+use Mythos\Core\AuditLogger;
 use Mythos\Core\Csrf;
 use Mythos\Core\Flash;
+use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
@@ -17,6 +19,7 @@ use Mythos\Repositories\ReadingRepository;
 use Mythos\Repositories\StatsRepository;
 use Mythos\Services\FileValidator;
 use Mythos\Services\MetadataLookupService;
+use Mythos\Storage\LocalStorage;
 use Mythos\Storage\StorageInterface;
 use Throwable;
 
@@ -31,6 +34,8 @@ final class BookController extends BaseController
     private ?AnnotationRepository $annotations;
     private ?StatsRepository $stats;
     private MetadataLookupService $metadataLookup;
+    private ?AuditLogger $audit;
+    private ?RateLimiter $rateLimiter;
 
     public function __construct(
         Config $config,
@@ -41,13 +46,17 @@ final class BookController extends BaseController
         ?OrganizationRepository $org = null,
         ?AnnotationRepository $annotations = null,
         ?StatsRepository $stats = null,
-        ?MetadataLookupService $metadataLookup = null
+        ?MetadataLookupService $metadataLookup = null,
+        ?AuditLogger $audit = null,
+        ?RateLimiter $rateLimiter = null
     ) {
         $this->reading = $reading;
         $this->org = $org;
         $this->annotations = $annotations;
         $this->stats = $stats;
         $this->metadataLookup = $metadataLookup ?? new MetadataLookupService();
+        $this->audit = $audit;
+        $this->rateLimiter = $rateLimiter;
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
@@ -232,7 +241,7 @@ final class BookController extends BaseController
         $seriesVolumeRaw = trim((string) ($request->post('series_volume') ?? ''));
         $seriesVolume = null;
         if ($seriesVolumeRaw !== '') {
-            if (!is_numeric($seriesVolumeRaw) || (float) $seriesVolumeRaw < 0 || (float) $seriesVolumeRaw > 99999) {
+            if (!is_numeric($seriesVolumeRaw) || (float) $seriesVolumeRaw <= 0 || (float) $seriesVolumeRaw > 99999) {
                 Flash::set('error', 'Series volume must be a valid positive number (e.g. 1 or 2.5).');
                 return Response::redirect('/books/' . $id . '/edit');
             }
@@ -242,15 +251,38 @@ final class BookController extends BaseController
         $ratingRaw = trim((string) ($request->post('personal_rating') ?? ''));
         $personalRating = null;
         if ($ratingRaw !== '') {
-            $r = (int) $ratingRaw;
-            if ($r >= 1 && $r <= 5) {
-                $personalRating = $r;
+            if (preg_match('/^[1-5]$/', $ratingRaw) !== 1) {
+                Flash::set('error', 'Personal rating must be between 1 and 5 stars.');
+                return Response::redirect('/books/' . $id . '/edit');
             }
+            $personalRating = (int) $ratingRaw;
+        }
+
+        $rawStatus = $request->post('reading_status');
+        if ($rawStatus !== null && trim($rawStatus) !== '' && !in_array(trim($rawStatus), FileValidator::READING_STATUSES, true)) {
+            Flash::set('error', 'Invalid reading status selected.');
+            return Response::redirect('/books/' . $id . '/edit');
+        }
+        $validatedStatus = ($rawStatus !== null && trim($rawStatus) !== '')
+            ? trim($rawStatus)
+            : (string) $existing['reading_status'];
+
+        $isbnRaw = self::nullableTrim($request->post('isbn'), 32);
+        if ($isbnRaw !== null && preg_match('/^[0-9Xx\-\s]{6,32}$/', $isbnRaw) !== 1) {
+            Flash::set('error', 'ISBN may only contain digits, hyphens, spaces, and X.');
+            return Response::redirect('/books/' . $id . '/edit');
+        }
+
+        $languageRaw = self::nullableTrim($request->post('language'), 32);
+        if ($languageRaw !== null && preg_match('/^[A-Za-z0-9_\-\s]{1,32}$/', $languageRaw) !== 1) {
+            Flash::set('error', 'Language code contains invalid characters.');
+            return Response::redirect('/books/' . $id . '/edit');
         }
 
         $oldCoverKey = $existing['cover_storage_key'] !== null ? (string) $existing['cover_storage_key'] : null;
         $newCoverKey = $oldCoverKey;
         $uploadedNewCover = false;
+        $remoteCoverWarning = null;
         $removeCover = $request->post('remove_cover') === '1';
 
         // Handle optional custom cover upload
@@ -304,7 +336,10 @@ final class BookController extends BaseController
                         $uploadedNewCover = true;
                     } catch (Throwable $e) {
                         error_log('[Mythos Remote Cover Store] ' . $e->getMessage());
+                        $remoteCoverWarning = 'Book details saved, but the remote cover could not be stored.';
                     }
+                } else {
+                    $remoteCoverWarning = 'Book details saved, but the selected remote cover could not be fetched.';
                 }
             }
         }
@@ -317,11 +352,11 @@ final class BookController extends BaseController
             'description' => self::nullableTrim($request->post('description'), 20000),
             'publisher' => self::nullableTrim($request->post('publisher'), 255),
             'publication_date' => self::nullableTrim($request->post('publication_date'), 32),
-            'language' => self::nullableTrim($request->post('language'), 32),
-            'isbn' => self::nullableTrim($request->post('isbn'), 32),
+            'language' => $languageRaw,
+            'isbn' => $isbnRaw,
             'cover_storage_key' => $newCoverKey,
             'personal_rating' => $personalRating,
-            'reading_status' => FileValidator::normalizeReadingStatus($request->post('reading_status')),
+            'reading_status' => $validatedStatus,
             'is_favorite' => $request->post('is_favorite') === '1',
             'authors' => self::splitCommaList((string) ($request->post('authors') ?? '')),
             'translators' => self::splitCommaList((string) ($request->post('translators') ?? '')),
@@ -329,15 +364,17 @@ final class BookController extends BaseController
             'tags' => self::splitCommaList((string) ($request->post('tags') ?? '')),
         ];
 
+        $collectionIds = null;
+        if ($request->post('collections_submitted') === '1') {
+            $collectionIds = array_values(array_filter(
+                array_map(static fn (string $v): int => (int) $v, $request->postArray('collection_ids')),
+                static fn (int $cid): bool => $cid > 0
+            ));
+        }
+
         try {
-            $this->books->updateBook($id, $bookData);
-            if ($this->org !== null && $request->post('collections_submitted') === '1') {
-                $collectionIds = array_values(array_filter(
-                    array_map(static fn (string $v): int => (int) $v, $request->postArray('collection_ids')),
-                    static fn (int $cid): bool => $cid > 0
-                ));
-                $this->org->syncBookCollections($id, $collectionIds);
-            }
+            // Single atomic transaction updates metadata, taxonomies, cover key, and collections together
+            $this->books->updateBook($id, $bookData, $collectionIds);
         } catch (Throwable $e) {
             if ($uploadedNewCover && $newCoverKey !== null) {
                 $this->safeDelete($newCoverKey);
@@ -352,7 +389,11 @@ final class BookController extends BaseController
             $this->safeDelete($oldCoverKey);
         }
 
-        Flash::set('success', 'Book details saved.');
+        if ($remoteCoverWarning !== null) {
+            Flash::set('warning', $remoteCoverWarning);
+        } else {
+            Flash::set('success', 'Book details saved.');
+        }
         return Response::redirect('/books/' . $id);
     }
 
@@ -384,6 +425,11 @@ final class BookController extends BaseController
         if ($deleted['cover_storage_key'] !== null) {
             $this->safeDelete($deleted['cover_storage_key']);
         }
+
+        $this->audit?->record('book.delete', 'ok', $request->clientIp(), 'book:' . $id, [
+            'title' => $deleted['title'],
+            'deleted_files' => $deletedObjects,
+        ]);
 
         $returnTo = $request->post('return_to') === '/manage' ? '/manage' : '/library';
         Flash::set(
@@ -440,7 +486,15 @@ final class BookController extends BaseController
         }
 
         $id = $this->parseId($params['id'] ?? null);
-        $status = FileValidator::normalizeReadingStatus($request->post('reading_status'));
+        $rawStatus = trim((string) ($request->post('reading_status') ?? ''));
+        if (!in_array($rawStatus, FileValidator::READING_STATUSES, true)) {
+            if ($request->expectsJson()) {
+                return Response::json(['error' => 'Invalid reading status.'], 422);
+            }
+            Flash::set('error', 'Invalid reading status.');
+            return Response::redirect($id !== null ? '/books/' . $id : '/library');
+        }
+        $status = $rawStatus;
         if ($id === null || !$this->books->updateReadingStatus($id, $status)) {
             return $request->expectsJson()
                 ? Response::json(['error' => 'Book not found.'], 404)
@@ -473,6 +527,11 @@ final class BookController extends BaseController
         }
 
         $id = $this->parseId($params['id'] ?? null);
+        if ($id === null) {
+            return $request->expectsJson()
+                ? Response::json(['error' => 'Book not found.'], 404)
+                : $this->notFound();
+        }
 
         $raw = $request->post('personal_rating');
         if ($raw === null) {
@@ -490,12 +549,12 @@ final class BookController extends BaseController
                     return Response::json(['error' => 'Rating must be between 1 and 5 stars.'], 422);
                 }
                 Flash::set('error', 'Rating must be between 1 and 5 stars.');
-                return Response::redirect('/books/' . ($id ?? ''));
+                return Response::redirect('/books/' . $id);
             }
             $rating = (int) $rawStr;
         }
 
-        if ($id === null || !$this->books->updatePersonalRating($id, $rating)) {
+        if (!$this->books->updatePersonalRating($id, $rating)) {
             return $request->expectsJson()
                 ? Response::json(['error' => 'Book not found.'], 404)
                 : $this->notFound();
@@ -520,17 +579,17 @@ final class BookController extends BaseController
     public function cover(Request $request, array $params): Response
     {
         $id = $this->parseId($params['id'] ?? null);
-        $book = $id !== null ? $this->books->findBookById($id) : null;
-        if ($book === null || empty($book['cover_storage_key'])) {
+        $coverKey = $id !== null ? $this->books->findCoverKeyById($id) : null;
+        if ($coverKey === null) {
             return new Response(404, '');
         }
 
-        $coverKey = (string) $book['cover_storage_key'];
         $etag = '"' . sha1($coverKey) . '"';
-        if ($request->header('if-none-match') === $etag) {
+        $cacheControl = 'private, max-age=3600, must-revalidate';
+        if (self::matchesIfNoneMatch($request->header('if-none-match'), $etag)) {
             return Response::notModified([
                 'ETag' => $etag,
-                'Cache-Control' => 'private, no-cache, must-revalidate',
+                'Cache-Control' => $cacheControl,
             ]);
         }
 
@@ -555,7 +614,7 @@ final class BookController extends BaseController
 
         return Response::binary($bytes, $mime, [
             'ETag' => $etag,
-            'Cache-Control' => 'private, no-cache, must-revalidate',
+            'Cache-Control' => $cacheControl,
         ]);
     }
 
@@ -585,14 +644,25 @@ final class BookController extends BaseController
             return Response::redirect($signedUrl, 302);
         }
 
+        $asciiFallback = preg_replace('/[^A-Za-z0-9._ -]/', '_', $filename) ?: 'book';
+        $asciiFallback = str_replace('"', '', $asciiFallback);
+        $disposition = 'attachment; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($filename);
+
+        if ($this->storage instanceof LocalStorage) {
+            $localPath = $this->storage->localPathForKey($storageKey);
+            if ($localPath === null) {
+                return $this->notFound();
+            }
+            return Response::file($localPath, (string) $file['mime_type'], [
+                'Content-Disposition' => $disposition,
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
+
         $bytes = $this->storage->getObject($storageKey);
         if ($bytes === null) {
             return $this->notFound();
         }
-
-        $asciiFallback = preg_replace('/[^A-Za-z0-9._ -]/', '_', $filename) ?: 'book';
-        $asciiFallback = str_replace('"', '', $asciiFallback);
-        $disposition = 'attachment; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($filename);
 
         return Response::binary($bytes, (string) $file['mime_type'], [
             'Content-Disposition' => $disposition,
@@ -616,6 +686,8 @@ final class BookController extends BaseController
 
         if ($this->books->setPrimaryFile($bookId, $fileId)) {
             Flash::set('success', 'Primary format updated.');
+        } else {
+            Flash::set('warning', 'Requested file was not found on this book.');
         }
 
         return Response::redirect('/books/' . $bookId);
@@ -638,7 +710,12 @@ final class BookController extends BaseController
         $deleted = $this->books->deleteFile($bookId, $fileId);
         if ($deleted !== null) {
             $this->safeDelete((string) $deleted['storage_key']);
+            $this->audit?->record('book.file_delete', 'ok', $request->clientIp(), "book:{$bookId}/file:{$fileId}", [
+                'filename' => (string) ($deleted['original_filename'] ?? ''),
+            ]);
             Flash::set('success', 'Removed file "' . $deleted['original_filename'] . '" from storage.');
+        } else {
+            Flash::set('warning', 'Requested file was not found or already removed.');
         }
 
         return Response::redirect('/books/' . $bookId);
@@ -649,6 +726,14 @@ final class BookController extends BaseController
      */
     public function metadataSearch(Request $request): Response
     {
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('metadata_search', $request->clientIp(), 30, 60);
+            if (!$rl['allowed']) {
+                return Response::json(['error' => 'Too many metadata lookups. Please wait a moment.'], 429)
+                    ->withHeader('Retry-After', (string) $rl['retry_after']);
+            }
+        }
+
         $q = trim((string) ($request->query('q') ?? ''));
         $provider = trim((string) ($request->query('provider') ?? 'all'));
         if (mb_strlen($q, 'UTF-8') < 2) {
@@ -669,7 +754,7 @@ final class BookController extends BaseController
             'ok' => true,
             'query' => $q,
             'results' => $items,
-            'warnings' => $res['errors'],
+            'warnings' => $res['errors'] !== [] ? ['One or more metadata providers did not respond.'] : [],
         ]);
     }
 
@@ -678,6 +763,12 @@ final class BookController extends BaseController
      */
     public function metadataCoverPreview(Request $request): Response
     {
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('metadata_cover', $request->clientIp(), 60, 60);
+            if (!$rl['allowed']) {
+                return (new Response(429, ''))->withHeader('Retry-After', (string) $rl['retry_after']);
+            }
+        }
         $url = trim((string) ($request->query('url') ?? ''));
         if (!MetadataLookupService::isAllowedCoverUrl($url)) {
             return new Response(400, '');
@@ -734,9 +825,14 @@ final class BookController extends BaseController
 
         switch ($action) {
             case 'status':
-                $status = FileValidator::normalizeReadingStatus((string) ($body['status'] ?? $request->post('status') ?? ''));
-                $count = $this->books->bulkUpdateStatus($bookIds, $status);
-                $message = sprintf('Updated reading status to %s for %d book(s).', FileValidator::readingStatusLabel($status), $count);
+                $rawStatus = trim((string) ($body['status'] ?? $request->post('status') ?? ''));
+                if (!in_array($rawStatus, FileValidator::READING_STATUSES, true)) {
+                    return $request->expectsJson()
+                        ? Response::json(['error' => 'Please choose a valid reading status.'], 422)
+                        : $this->bulkFail('Please choose a valid reading status.', $returnTo);
+                }
+                $count = $this->books->bulkUpdateStatus($bookIds, $rawStatus);
+                $message = sprintf('Updated reading status to %s for %d book(s).', FileValidator::readingStatusLabel($rawStatus), $count);
                 break;
 
             case 'favorite':
@@ -772,8 +868,9 @@ final class BookController extends BaseController
                         : $this->bulkFail('Please choose a valid collection.', $returnTo);
                 }
                 foreach ($bookIds as $bid) {
-                    $this->org->removeBookFromCollection($collectionId, $bid);
-                    $count++;
+                    if ($this->org->removeBookFromCollection($collectionId, $bid)) {
+                        $count++;
+                    }
                 }
                 $message = sprintf('Removed %d book(s) from collection.', $count);
                 break;
@@ -824,6 +921,10 @@ final class BookController extends BaseController
                         }
                     }
                 }
+                $this->audit?->record('book.bulk_delete', 'ok', $request->clientIp(), 'books:bulk', [
+                    'deleted_books' => $count,
+                    'deleted_files' => $deletedObjects,
+                ]);
                 $message = sprintf('Deleted %d book(s) and cleaned up %d stored file(s).', $count, $deletedObjects);
                 break;
 
@@ -846,8 +947,7 @@ final class BookController extends BaseController
      */
     public function shareTargetFallback(Request $request): Response
     {
-        Flash::set('info', 'Install Mythos as a PWA app to receive shared ebook files directly into Upload Studio, or pick files below.');
-        return Response::redirect('/manage');
+        return Response::redirect('/manage?shared=1');
     }
 
     private function bulkFail(string $msg, string $returnTo): Response
@@ -886,13 +986,16 @@ final class BookController extends BaseController
     /**
      * @return list<string>
      */
-    private static function splitCommaList(string $raw): array
+    private static function splitCommaList(string $raw, int $maxItems = 50): array
     {
         $items = [];
         foreach (explode(',', $raw) as $part) {
             $clean = trim($part);
             if ($clean !== '') {
                 $items[] = $clean;
+                if (count($items) >= $maxItems) {
+                    break;
+                }
             }
         }
         return $items;

@@ -287,13 +287,13 @@ require __DIR__ . '/_tabs.php';
 </dialog>
 
 <!-- Reusable Delete Dialog -->
-<dialog id="org-delete-dialog" class="confirm-dialog" aria-labelledby="org-delete-title">
-    <form method="post" action="" id="org-delete-form" class="dialog-inner">
+<dialog id="delete-entity-dialog" class="confirm-dialog" aria-labelledby="delete-entity-title">
+    <form method="post" action="" id="delete-entity-form" class="dialog-inner">
         <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
-        <h2 id="org-delete-title" class="dialog-title">Delete Smart Shelf?</h2>
+        <h2 id="delete-entity-title" class="dialog-title">Delete Smart Shelf?</h2>
         <p class="dialog-text">
-            Remove <strong id="org-delete-name">this smart shelf</strong>?
-            <span id="org-delete-note">Your books will stay safely in your library.</span>
+            Remove <strong id="delete-entity-name">this smart shelf</strong>?
+            <span id="delete-entity-note">Your books will stay safely in your library.</span>
         </p>
         <div class="dialog-actions">
             <button type="button" class="btn btn-outline" data-dialog-close>Cancel</button>

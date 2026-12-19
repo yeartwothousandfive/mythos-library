@@ -90,6 +90,7 @@
     // Auto-submit sort selects on detail pages
     document.querySelectorAll('select[data-auto-submit]').forEach((sel) => {
         sel.addEventListener('change', () => {
+            window.__mythosMarkInternalNavigation?.();
             sel.form?.submit();
         });
     });

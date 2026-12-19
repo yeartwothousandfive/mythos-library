@@ -35,7 +35,7 @@ Options:
   --file=PATH       Path to .json or .json.gz snapshot file (required)
   --verify-only     Check SHA-256 digest, schema & referential integrity without touching DB
   --dry-run         Validate snapshot and verify DB connection without writing
-  --apply           Perform full atomic restore (replaces all 17 user-data tables)
+  --apply           Perform full atomic restore (replaces all 18 user-data tables)
   --yes             Required safety flag alongside --apply
   --verify-storage  After restore, audit R2/storage to confirm all book files & covers exist
   --help            Show this help message

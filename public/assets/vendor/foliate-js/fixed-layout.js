@@ -1,3 +1,5 @@
+import { sanitizeChapterHtml } from '../../js/reader/sanitize-html.js'
+
 const parseViewport = str => str
     ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
     ?.filter(x => x)
@@ -91,7 +93,7 @@ export class FixedLayout extends HTMLElement {
         let srcdoc = null
         if (typeof src === 'string' && src.startsWith('blob:')) {
             const res = await fetch(src)
-            srcdoc = await res.text()
+            srcdoc = sanitizeChapterHtml(await res.text())
         }
         return new Promise((resolve, reject) => {
             iframe.addEventListener('error', () => reject(new Error('Page iframe failed to load')), { once: true })

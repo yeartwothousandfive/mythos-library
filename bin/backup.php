@@ -21,7 +21,7 @@ if (isset($options['help'])) {
     echo <<<'TXT'
 Mythos Library — Database Backup Snapshot Exporter
 
-Exports all 17 user-data tables (catalog, series, authors, collections, files manifest,
+Exports all 18 user-data tables (catalog, series, authors, collections, smart shelves, files manifest,
 reading progress, bookmarks, highlights, notes, reading history) with a SHA-256 integrity
 digest. Excludes ephemeral sessions, lockout counters, and environment secrets.
 

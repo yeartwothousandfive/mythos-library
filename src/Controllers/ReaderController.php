@@ -14,6 +14,7 @@ use Mythos\Repositories\AnnotationRepository;
 use Mythos\Repositories\BookRepository;
 use Mythos\Repositories\ReadingRepository;
 use Mythos\Services\FileValidator;
+use Mythos\Storage\LocalStorage;
 use Mythos\Storage\StorageInterface;
 use Throwable;
 
@@ -152,13 +153,14 @@ final class ReaderController extends BaseController
                 }
             }
         }
+        $bookProgressMap = $this->reading->progressForBook($bookId);
         if ($file === null) {
-            $file = $this->pickDefaultFile($files, $this->reading->progressForBook($bookId));
+            $file = $this->pickDefaultFile($files, $bookProgressMap);
         }
 
         $format = (string) $file['format'];
         $engine = self::engineForFormat($format);
-        $progress = $this->reading->progressForBook($bookId)[$format] ?? null;
+        $progress = $bookProgressMap[$format] ?? null;
 
         // If deep-link belongs to a different format than the explicitly chosen file, ignore its position
         if ($initialTarget !== null && $targetFormat !== null && $targetFormat !== $format) {
@@ -256,6 +258,17 @@ final class ReaderController extends BaseController
         $file = $this->resolveFile($params);
         if ($file === null || !$this->storage->isLocal()) {
             return $this->notFound();
+        }
+
+        if ($this->storage instanceof LocalStorage) {
+            $localPath = $this->storage->localPathForKey((string) $file['storage_key']);
+            if ($localPath === null) {
+                return $this->notFound();
+            }
+            return Response::file($localPath, (string) $file['mime_type'], [
+                'Content-Disposition' => 'inline',
+                'Cache-Control' => 'private, no-store',
+            ]);
         }
 
         $bytes = $this->storage->getObject((string) $file['storage_key']);

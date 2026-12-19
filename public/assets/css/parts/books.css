@@ -541,11 +541,16 @@
 }
 
 .upload-dropzone:hover,
-.upload-dropzone:focus-visible,
 .upload-dropzone.is-dragover {
     border-color: var(--accent);
     background: var(--bg-surface-elevated);
-    outline: none;
+}
+
+.upload-dropzone:focus-visible {
+    border-color: var(--accent);
+    background: var(--bg-surface-elevated);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 .dropzone-icon {

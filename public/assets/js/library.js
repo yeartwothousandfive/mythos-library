@@ -409,6 +409,13 @@
             }
         });
 
+        bulkDeleteDialog?.addEventListener('click', (event) => {
+            if (event.target === bulkDeleteDialog) {
+                if (typeof bulkDeleteDialog.close === 'function') bulkDeleteDialog.close();
+                else bulkDeleteDialog.removeAttribute('open');
+            }
+        });
+
         bulkDeleteCancel?.addEventListener('click', () => {
             if (typeof bulkDeleteDialog?.close === 'function') bulkDeleteDialog.close();
             else bulkDeleteDialog?.removeAttribute('open');
@@ -417,6 +424,7 @@
         bulkDeleteConfirm?.addEventListener('click', () => {
             confirmedBulkDelete = true;
             if (typeof bulkDeleteDialog?.close === 'function') bulkDeleteDialog.close();
+            window.__mythosMarkInternalNavigation?.();
             bulkForm.submit();
         });
     }

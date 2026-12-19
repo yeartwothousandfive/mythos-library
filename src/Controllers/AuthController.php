@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
+use Mythos\Core\AuditLogger;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
 use Mythos\Core\Request;
@@ -16,12 +17,14 @@ final class AuthController
     private Config $config;
     private Auth $auth;
     private View $view;
+    private ?AuditLogger $audit;
 
-    public function __construct(Config $config, Auth $auth, View $view)
+    public function __construct(Config $config, Auth $auth, View $view, ?AuditLogger $audit = null)
     {
         $this->config = $config;
         $this->auth = $auth;
         $this->view = $view;
+        $this->audit = $audit;
     }
 
     public function showLockScreen(Request $request): Response
@@ -50,6 +53,7 @@ final class AuthController
             'nextPath' => $next,
             'errorMessage' => is_string($flashError) ? $flashError : null,
             'pinConfigured' => $pinConfigured,
+            'isProduction' => $this->config->isProduction(),
             'lockedSeconds' => $lockedSeconds,
             'wasAutoLocked' => $autoLockReason !== null,
             'autoLockReason' => $autoLockReason,
@@ -69,6 +73,7 @@ final class AuthController
 
         // Honeypot trap: real humans never populate this hidden field
         if (trim((string) ($request->post('website_url') ?? '')) !== '') {
+            $this->audit?->record('auth.honeypot', 'blocked', $request->clientIp(), '/login');
             $this->auth->attemptLogin('', $request->clientIp());
             return new Response(403, '', ['Cache-Control' => 'no-store']);
         }
@@ -109,6 +114,7 @@ final class AuthController
             return Response::redirect('/library');
         }
 
+        $this->audit?->record('auth.logout', 'ok', $request->clientIp());
         $this->auth->lock();
         return Response::redirect('/');
     }
@@ -127,6 +133,7 @@ final class AuthController
             return Response::json(['error' => 'Invalid CSRF token.'], 403);
         }
 
+        $this->audit?->record('auth.auto_lock', 'ok', $request->clientIp());
         $this->auth->lock();
         return Response::noContent();
     }

@@ -52,6 +52,11 @@ interface StorageInterface
     public function putObject(string $key, string $bytes, string $contentType): void;
 
     /**
+     * Streams a local file directly to storage without loading its full contents into RAM.
+     */
+    public function putObjectFromFile(string $key, string $localPath, string $contentType): void;
+
+    /**
      * Deletes an object from storage. Returns true if deleted or already absent.
      */
     public function deleteObject(string $key): bool;

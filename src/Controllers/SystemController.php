@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
+use Mythos\Core\AuditLogger;
 use Mythos\Core\Auth;
 use Mythos\Core\Csrf;
 use Mythos\Core\Flash;
+use Mythos\Core\Logger;
+use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
@@ -37,6 +40,8 @@ final class SystemController
     private PreflightService $preflight;
     private TelegramBotService $telegram;
     private View $view;
+    private ?AuditLogger $audit;
+    private ?RateLimiter $rateLimiter;
 
     public function __construct(
         Config $config,
@@ -47,7 +52,9 @@ final class SystemController
         View $view,
         ?BackupService $backup = null,
         ?PreflightService $preflight = null,
-        ?TelegramBotService $telegram = null
+        ?TelegramBotService $telegram = null,
+        ?AuditLogger $audit = null,
+        ?RateLimiter $rateLimiter = null
     ) {
         $this->config = $config;
         $this->pdo = $pdo;
@@ -58,6 +65,8 @@ final class SystemController
         $this->backup = $backup ?? new BackupService();
         $this->preflight = $preflight ?? new PreflightService();
         $this->telegram = $telegram ?? new TelegramBotService($config->telegramBotToken());
+        $this->audit = $audit;
+        $this->rateLimiter = $rateLimiter;
     }
 
     /**
@@ -73,19 +82,32 @@ final class SystemController
      */
     public function downloadBackup(Request $request): Response
     {
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('system_backup', $request->clientIp(), 15, 60);
+            if (!$rl['allowed']) {
+                Flash::set('error', 'Too many backup requests. Please wait a minute and try again.');
+                return Response::redirect('/system');
+            }
+        }
+
         $wantPlain = strtolower((string) ($request->query('format') ?? 'gz')) === 'json';
         $useGzip = !$wantPlain && function_exists('gzencode');
 
         $snapshot = $this->backup->exportSnapshot($this->pdo, [
             'app_env' => $this->config->appEnv(),
             'storage_backend' => $this->storage->backendName(),
-        ]);
+        ], $this->config->appKey());
         $bytes = BackupService::encodeSnapshot($snapshot, $useGzip);
 
         $stamp = gmdate('Ymd-His');
         $ext = $useGzip ? 'json.gz' : 'json';
         $filename = "mythos-library-backup-{$stamp}.{$ext}";
         $mime = $useGzip ? 'application/gzip' : 'application/json; charset=UTF-8';
+
+        $this->audit?->record('backup.download', 'ok', $request->clientIp(), $filename, [
+            'format' => $ext,
+            'books' => (int) ($snapshot['counts']['books'] ?? 0),
+        ]);
 
         return Response::binary($bytes, $mime, [
             'Content-Disposition' => 'attachment; filename="' . $filename . '"',
@@ -112,22 +134,26 @@ final class SystemController
 
         try {
             $snapshot = BackupService::decodeSnapshot((string) $upload['bytes']);
-            $report = $this->backup->verifySnapshot($snapshot);
+            $report = $this->backup->verifySnapshot($snapshot, $this->config->appKey());
             $report['filename'] = $upload['filename'];
+            $this->audit?->record('backup.verify', $report['ok'] ? 'ok' : 'invalid', $request->clientIp(), (string) $upload['filename']);
         } catch (Throwable $e) {
+            Logger::warning('backup.verify_error', $e->getMessage());
             $report = [
                 'ok' => false,
                 'filename' => $upload['filename'],
                 'format' => 'invalid',
                 'exported_at' => '',
                 'digest_valid' => false,
+                'hmac_valid' => null,
                 'counts' => [],
                 'total_rows' => 0,
                 'storage_objects' => 0,
                 'book_files_bytes' => 0,
-                'errors' => [$e->getMessage()],
+                'errors' => [Logger::scrub($e->getMessage())],
                 'warnings' => [],
             ];
+            $this->audit?->record('backup.verify', 'error', $request->clientIp(), (string) $upload['filename']);
         }
 
         return $this->renderSystemPage($request, verifyReport: $report);
@@ -161,12 +187,17 @@ final class SystemController
             $result = $this->backup->restoreSnapshot($this->pdo, $snapshot, false);
 
             if (!$result['ok']) {
+                $this->audit?->record('backup.restore', 'denied', $request->clientIp(), (string) $upload['filename']);
                 Flash::set('error', 'Backup verification failed — database was not modified: ' . implode(' ', $result['errors']));
                 return Response::redirect('/system');
             }
 
             $booksCount = (int) ($result['verified_counts']['books'] ?? 0);
             $totalRows = (int) $result['total_rows'];
+            $this->audit?->record('backup.restore', 'ok', $request->clientIp(), (string) $upload['filename'], [
+                'books' => $booksCount,
+                'total_rows' => $totalRows,
+            ]);
             Flash::set(
                 'success',
                 sprintf(
@@ -176,8 +207,9 @@ final class SystemController
                 )
             );
         } catch (Throwable $e) {
-            error_log('[Mythos Backup Restore] ' . $e->getMessage());
-            Flash::set('error', 'Restore failed safely (no partial changes applied): ' . $e->getMessage());
+            Logger::error('backup.restore_failed', $e->getMessage());
+            $this->audit?->record('backup.restore', 'error', $request->clientIp(), (string) $upload['filename']);
+            Flash::set('error', 'Restore failed safely (no partial changes applied). Reference ID: ' . Logger::requestId());
         }
 
         return Response::redirect('/system');
@@ -202,8 +234,8 @@ final class SystemController
             try {
                 $auditReport = $this->backup->auditStorage($this->pdo, $this->storage);
             } catch (Throwable $e) {
-                error_log('[Mythos Storage Audit] ' . $e->getMessage());
-                $auditError = 'Storage audit failed: ' . $e->getMessage();
+                Logger::error('storage.audit_failed', $e->getMessage());
+                $auditError = 'Storage audit could not complete. Check server logs (Ref: ' . Logger::requestId() . ').';
             }
         }
 
@@ -227,6 +259,10 @@ final class SystemController
 
         try {
             $result = $this->backup->pruneOrphanedObjects($this->pdo, $this->storage, 3600);
+            $this->audit?->record('storage.prune', 'ok', $request->clientIp(), 'storage', [
+                'deleted' => $result['deleted_count'],
+                'reclaimed_bytes' => $result['reclaimed_bytes'],
+            ]);
             if ($result['deleted_count'] === 0 && $result['skipped_recent_count'] === 0) {
                 Flash::set('info', 'No orphaned storage objects were found.');
             } elseif ($result['deleted_count'] === 0 && $result['skipped_recent_count'] > 0) {
@@ -248,8 +284,8 @@ final class SystemController
                 );
             }
         } catch (Throwable $e) {
-            error_log('[Mythos Storage Prune] ' . $e->getMessage());
-            Flash::set('error', 'Could not prune orphaned storage objects: ' . $e->getMessage());
+            Logger::error('storage.prune_failed', $e->getMessage());
+            Flash::set('error', 'Could not prune orphaned storage objects. Check server logs (Ref: ' . Logger::requestId() . ').');
         }
 
         return Response::redirect('/system');
@@ -352,6 +388,7 @@ final class SystemController
                 // Non-fatal: webhook registration succeeded
             }
 
+            $this->audit?->record('telegram.webhook_register', 'ok', $request->clientIp(), $webhookUrl);
             Flash::set(
                 'success',
                 sprintf(
@@ -362,7 +399,8 @@ final class SystemController
             );
         } catch (Throwable $e) {
             $safeErr = TelegramBotService::maskToken($e->getMessage(), $this->config->telegramBotToken());
-            error_log('[Mythos Telegram Register] ' . $safeErr);
+            Logger::error('telegram.register_failed', $safeErr);
+            $this->audit?->record('telegram.webhook_register', 'error', $request->clientIp(), $webhookUrl);
             Flash::set('error', 'Failed to register Telegram webhook: ' . $safeErr);
         }
 
@@ -386,11 +424,59 @@ final class SystemController
 
         try {
             $this->telegram->deleteWebhook(false);
+            $this->audit?->record('telegram.webhook_remove', 'ok', $request->clientIp(), 'telegram');
             Flash::set('success', 'Telegram webhook removed. Your bot will stop sending updates to Mythos Library.');
         } catch (Throwable $e) {
             $safeErr = TelegramBotService::maskToken($e->getMessage(), $this->config->telegramBotToken());
-            error_log('[Mythos Telegram Remove] ' . $safeErr);
+            Logger::error('telegram.remove_failed', $safeErr);
             Flash::set('error', 'Failed to remove Telegram webhook: ' . $safeErr);
+        }
+
+        return Response::redirect('/system');
+    }
+
+    /**
+     * POST /system/library/erase — Complete library erasure (GDPR/user data control).
+     * Requires explicit checkbox, typing ERASE, and verifying the owner's 6-digit PIN.
+     */
+    public function eraseLibrary(Request $request): Response
+    {
+        if (!Csrf::verify($request->csrfToken())) {
+            Flash::set('error', 'Security token expired. Erasure cancelled.');
+            return Response::redirect('/system');
+        }
+
+        $confirmCheck = $request->post('confirm_erase') === '1';
+        $confirmPhrase = strtoupper(trim((string) ($request->post('confirm_phrase') ?? '')));
+        $pin = trim((string) ($request->post('confirm_pin') ?? ''));
+        $pinHash = $this->config->pinHash();
+
+        if (!$confirmCheck || $confirmPhrase !== 'ERASE') {
+            Flash::set('error', 'Erasure cancelled: tick the confirmation box and type ERASE to proceed.');
+            return Response::redirect('/system');
+        }
+
+        if ($pinHash === null || preg_match('/^\d{6}$/', $pin) !== 1 || !password_verify($pin, $pinHash)) {
+            $this->audit?->record('library.erase', 'denied', $request->clientIp(), 'library');
+            Flash::set('error', 'Erasure cancelled: your 6-digit PIN did not match.');
+            return Response::redirect('/system');
+        }
+
+        try {
+            $result = $this->backup->eraseAllLibraryData($this->pdo, $this->storage);
+            $this->audit?->record('library.erase', 'ok', $request->clientIp(), 'library', $result);
+            Flash::set(
+                'success',
+                sprintf(
+                    'Library completely erased: removed %d database row(s) and %d stored file(s).',
+                    $result['deleted_rows'],
+                    $result['deleted_objects']
+                )
+            );
+        } catch (Throwable $e) {
+            Logger::error('library.erase_failed', $e->getMessage());
+            $this->audit?->record('library.erase', 'error', $request->clientIp(), 'library');
+            Flash::set('error', 'Library erasure failed safely. Reference ID: ' . Logger::requestId());
         }
 
         return Response::redirect('/system');
@@ -446,6 +532,7 @@ final class SystemController
             'verifyReport' => $verifyReport,
             'auditReport' => $auditReport,
             'auditError' => $auditError,
+            'auditLogs' => $this->audit?->recent(25) ?? [],
             'telegramConfigured' => $this->config->isTelegramConfigured(),
             'telegramHasToken' => $this->config->telegramBotToken() !== '',
             'telegramAllowedCount' => count($this->config->telegramAllowedUserIds()),

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
+use Mythos\Core\AuditLogger;
+use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Repositories\BookRepository;
@@ -40,17 +42,23 @@ final class TelegramController
     private BookRepository $books;
     private StorageInterface $storage;
     private TelegramBotService $telegram;
+    private ?RateLimiter $rateLimiter;
+    private ?AuditLogger $audit;
 
     public function __construct(
         Config $config,
         BookRepository $books,
         StorageInterface $storage,
-        TelegramBotService $telegram
+        TelegramBotService $telegram,
+        ?RateLimiter $rateLimiter = null,
+        ?AuditLogger $audit = null
     ) {
         $this->config = $config;
         $this->books = $books;
         $this->storage = $storage;
         $this->telegram = $telegram;
+        $this->rateLimiter = $rateLimiter;
+        $this->audit = $audit;
     }
 
     /**
@@ -65,7 +73,16 @@ final class TelegramController
         $expectedSecret = $this->config->telegramWebhookSecret();
         $providedSecret = trim((string) ($request->header('x-telegram-bot-api-secret-token') ?? ''));
         if ($providedSecret === '' || !hash_equals($expectedSecret, $providedSecret)) {
+            $this->audit?->record('telegram.webhook_auth', 'denied', $request->clientIp(), '/webhook/telegram');
             return Response::json(['error' => 'Forbidden.'], 403);
+        }
+
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('telegram_webhook', $request->clientIp(), 60, 60);
+            if (!$rl['allowed']) {
+                return Response::json(['error' => 'Too many webhook requests.'], 429)
+                    ->withHeader('Retry-After', (string) $rl['retry_after']);
+            }
         }
 
         $rawBody = $request->rawBody();
@@ -364,13 +381,8 @@ final class TelegramController
             $canonicalMime = FileValidator::canonicalMimeForFormat($format);
             $storageKey = FileValidator::generateStorageKey('books', $format);
 
-            $fileBytes = file_get_contents($tmpFile);
-            if (!is_string($fileBytes) || $fileBytes === '') {
-                throw new \RuntimeException('Failed to read downloaded book file.');
-            }
-
-            $this->storage->putObject($storageKey, $fileBytes, $canonicalMime);
-            unset($fileBytes);
+            // Stream file directly from disk to storage without loading up to 20 MB into PHP RAM
+            $this->storage->putObjectFromFile($storageKey, $tmpFile, $canonicalMime);
 
             if (!empty($extracted['cover_bytes']) && !empty($extracted['cover_mime']) && !empty($extracted['cover_ext'])) {
                 $candidateCoverKey = FileValidator::generateStorageKey('covers', (string) $extracted['cover_ext']);
