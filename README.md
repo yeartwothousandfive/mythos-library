@@ -68,8 +68,9 @@ Open **http://localhost:8080** and unlock with your 6-digit PIN. For native PHP 
 ### Tests & Preflight
 
 ```bash
-php tests/run.php      # Automated test suite
-php bin/preflight.php  # Environment & readiness checks
+php tests/run.php               # Automated PHP unit & integration suite (SQLite / MySQL 8)
+node --test tests/js/*.test.mjs # Frontend sanitizer & regression tests
+php bin/preflight.php           # Environment, DB TLS & storage readiness checks
 ```
 
 ---
@@ -77,20 +78,20 @@ php bin/preflight.php  # Environment & readiness checks
 ## Features
 
 ### Readers & PWA
-- **EPUB, MOBI/AZW3 & CBZ** via self-hosted `foliate-js` (paginated/scrolled, swipe & tap zones, RTL manga mode, TOC).
+- **EPUB, MOBI/AZW3 & CBZ** via self-hosted `foliate-js` with client-side chapter HTML sanitization (paginated/scrolled, swipe & tap zones, RTL manga mode, TOC).
 - **PDF** via self-hosted Mozilla `PDF.js` (lazy page rendering, pinch/double-tap zoom, dark-mode inversion, outline).
 - **TXT** with chapter detection, custom typography, and paragraph-level resume. *(Note: RAR-compressed `CBR` files show download/conversion guidance rather than in-browser rendering.)*
-- **Cross-Device Sync & Offline Pinning**: Per-format saved positions with conflict-safe resume banner, synced themes (**Auto / Light / Sepia / Dark**), **Pin Offline** IndexedDB caching with queued progress sync, and 5-tab mobile PWA navigation.
+- **Cross-Device Sync, Offline Pinning & Accessibility**: Per-format saved positions with conflict-safe resume banner, synced themes (**Auto / Light / Sepia / Dark**), **Pin Offline** IndexedDB caching with queued progress sync, 5-tab mobile PWA navigation, and WCAG 2.1 AA contrast, keyboard navigation, focus traps, and confirmation dialogs.
 
 ### Upload, Metadata & Organization
 - **Direct-to-R2 Upload Studio**: Single/batch uploads up to 200 MB (`MAX_UPLOAD_MB`), bulk actions (status, tags, series, delete), SHA-256 duplicate detection, magic-byte validation, and configurable storage caps (9.5 GB default for R2's 10 GB free tier).
 - **Metadata & Covers**: Extracts EPUB OPF/covers, CBZ `ComicInfo.xml`/first page, MOBI headers, and client-rendered PDF page-1 covers, plus no-key **Online Metadata & Cover Lookup** (Open Library & Google Books).
-- **Search & Browse**: Multi-word instant search (`/` shortcut), multi-facet filters, 8 sort modes, custom **Collections**, rule-based **Smart Shelves**, and **Series / Authors / Genres / Tags** hubs.
+- **Search & Browse**: Multi-word instant search (`/` shortcut), multi-facet filters, 8 sort modes, paginated browsing (`/library`, `/annotations`, `/history`), custom **Collections**, rule-based **Smart Shelves**, and **Series / Authors / Genres / Tags** hubs.
 
-### Annotations, Stats & Backups
+### Annotations, Stats, Backups & Operations
 - **Bookmarks, Highlights & Notes**: 5 highlight colors, anchored notes, cross-library `/annotations` search, and Markdown (`.md`) export per book.
-- **Reading History & Stats**: Active reading-time tracking (pauses when hidden/idle), streaks, and SVG activity charts (`/stats`, `/history`).
-- **Backups & Storage Audits**: Export all 18 user-data tables as SHA-256-verified `.json.gz` snapshots, restore atomically, and audit/prune orphaned R2 objects via `/system` or CLI (`bin/backup.php`, `bin/restore.php`, `bin/storage-audit.php`).
+- **Reading History & Stats**: Active reading-time tracking (pauses when hidden/idle), streaks, local-timezone timestamps, and SVG activity charts (`/stats`, `/history`).
+- **Backups, Audits & Data Control**: Export all 18 user-data tables as SHA-256 + HMAC verified `.json.gz` snapshots, restore atomically, audit/prune orphaned R2 objects, review the **Security Audit Log**, or perform PIN-confirmed full library erasure via `/system` or CLI (`bin/backup.php`, `bin/restore.php`, `bin/storage-audit.php`).
 
 ---
 
@@ -115,22 +116,23 @@ flowchart LR
 
 | Layer | Technology | Notes |
 |---|---|---|
-| **Backend** | PHP 8.3 + Apache (Docker) | Zero runtime Composer deps; `pdo_mysql`, `zip`, `json`, `curl`, `opcache` |
-| **Database** | MySQL 8 / MariaDB / TiDB Cloud | Normalized schema with idempotent migrations (`AUTO_MIGRATE=true`) |
-| **Object Storage** | Cloudflare R2 (Private) | Pure PHP AWS SigV4; automatic local disk fallback in `APP_ENV=local` |
-| **Frontend & Readers** | Vanilla JS, CSS, `foliate-js`, `PDF.js` | Self-hosted vendored reader engines; no build step |
-| **Hosting** | Render (`render.yaml`) or any Docker host | Stateless container with `/health` check |
+| **Backend** | PHP 8.3 + Apache (non-root Docker) | Zero runtime Composer deps; structured JSON logs + `X-Request-Id` |
+| **Database** | MySQL 8 / MariaDB / TiDB Cloud | Normalized schema, composite indexes, locked idempotent migrations (`AUTO_MIGRATE=true`) |
+| **Object Storage** | Cloudflare R2 (Private) | Pure PHP AWS SigV4 with streaming I/O; automatic local disk fallback in `APP_ENV=local` |
+| **Frontend & Readers** | Vanilla JS, CSS, `foliate-js`, `PDF.js` | Self-hosted vendored reader engines with chapter HTML sanitization; no build step |
+| **Hosting & CI** | Render (`render.yaml`) + GitHub Actions | Stateless non-root container with `/health` + `/health/ready`, SQLite + MySQL 8 + Docker CI |
 
 ---
 
 ## How Security Works
 
-- **PIN & Sessions**: Your 6-digit PIN is stored only as an **Argon2id** hash (`PIN_HASH_B64`) with progressive DB-backed lockouts (5 min → 30 min → 2 hr). Switching tabs or closing the browser triggers a privacy curtain and locks the session (with a 15-minute idle fallback).
-- **Private Storage**: Your R2 bucket has zero public access; Mythos signs short-lived URLs only after checking your active session.
-- **Hardened App**: Magic-byte upload validation, raster-only covers (SVG blocked), CSRF tokens on all writes, strict CSP (no inline scripts/styles), anti-bot/anti-AI headers (`X-Robots-Tag` + `robots.txt`), and read-only container app files.
-- **Telegram Webhook**: Validates `X-Telegram-Bot-Api-Secret-Token` in constant time and silently ignores any message that isn't a private chat from `TELEGRAM_ALLOWED_USER_ID`.
+- **PIN & Sessions**: Your 6-digit PIN is stored only as an **Argon2id** hash (`PIN_HASH_B64`) with atomic DB-backed progressive lockouts (5 min → 30 min → 2 hr, 24h quiet decay). Strict-mode DB sessions use advisory locks, `__Host-` HTTPS cookies, an absolute lifetime cap (`SESSION_MAX_HOURS`), and a tab-switch/idle privacy curtain.
+- **Rate Limiting & Audit Logging**: Per-endpoint DB rate-limit buckets protect uploads, metadata lookups, backups, and Telegram webhooks; sensitive actions (auth events, deletions, backups, restores, webhook changes, erasures) are recorded in the **Security Audit Log** (`/system`) and structured stderr logs with automatic secret scrubbing.
+- **Private Storage & Fail-Closed Defaults**: Your R2 bucket has zero public access; Mythos signs short-lived URLs only after checking your active session. Production boots fail closed on missing/weak `APP_KEY`, missing `PIN_HASH_B64`, or missing DB TLS CA bundles, and honor forwarded proxy headers only from `TRUSTED_PROXIES`.
+- **Hardened App & Container**: Magic-byte upload validation, streaming ZIP/gzip decompression-bomb guards, raster-only covers (SVG blocked), EPUB/MOBI iframe HTML sanitization, router-level CSRF on all writes, strict CSP (no inline scripts/styles/handlers), anti-bot/anti-AI headers, and a non-root (`www-data`) container with read-only app files.
+- **Telegram Webhook**: Pre-verifies `X-Telegram-Bot-Api-Secret-Token` in constant time before touching the database and silently ignores any message that isn't a private chat from `TELEGRAM_ALLOWED_USER_ID`.
 
-Full details in [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md).
+Full details in [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md) and [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ---
 
@@ -177,13 +179,15 @@ Yes. Your unmodified book files sit in your own R2 bucket, annotations export as
 - [Cloudflare R2 Private Bucket & CORS Setup](docs/R2_SETUP.md)
 - [Backup, Verification & Disaster Recovery](docs/BACKUP_RESTORE.md)
 - [Security Architecture & Hardening](docs/SECURITY_HARDENING.md)
+- [Privacy, Data Handling & Compliance](docs/PRIVACY.md)
 - [Creating or Resetting Your 6-Digit PIN](docs/PIN_RESET.md)
 
 ## Third-Party Libraries
 
-Vendored in `public/assets/vendor/`:
-- **[foliate-js](https://github.com/johnfactotum/foliate-js)** — MIT License ([license](public/assets/vendor/foliate-js/LICENSE))
-- **[Mozilla PDF.js](https://github.com/mozilla/pdf.js)** — Apache License 2.0 ([license](public/assets/vendor/pdfjs/LICENSE))
+Vendored in `public/assets/vendor/` with verifiable SHA-256 checksums in [VERSIONS.md](public/assets/vendor/VERSIONS.md) and full notices in [THIRD_PARTY_LICENSES.md](public/assets/vendor/THIRD_PARTY_LICENSES.md):
+- **[foliate-js](https://github.com/johnfactotum/foliate-js)** — MIT License ([license](public/assets/vendor/foliate-js/LICENSE)) (bundles `zip.js` BSD-3-Clause & `fflate` MIT)
+- **[Mozilla PDF.js](https://github.com/mozilla/pdf.js)** (`5.5.207`) — Apache License 2.0 ([license](public/assets/vendor/pdfjs/LICENSE))
+- **[Lucide Icons](https://lucide.dev)** (`src/Core/Icons.php`) — ISC License
 
 ## Contributing & Security
 
