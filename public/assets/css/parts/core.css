@@ -150,6 +150,8 @@ code {
     border-radius: var(--radius-pill);
     font-size: 0.9rem;
     font-weight: 600;
+    line-height: 1.25;
+    text-align: center;
     letter-spacing: 0.015em;
     font-family: inherit;
     cursor: pointer;

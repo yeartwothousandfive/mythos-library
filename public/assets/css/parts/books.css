@@ -679,6 +679,10 @@
     gap: 0.55rem;
 }
 
+.detail-cover-actions .btn {
+    padding: 0.66rem 1rem;
+}
+
 .book-series-eyebrow {
     margin: 0 0 0.35rem;
     font-size: 0.85rem;
@@ -1306,7 +1310,14 @@
     }
 
     .book-detail-cover-col {
-        max-width: 240px;
+        width: 100%;
+        max-width: 320px;
+        margin: 0 auto;
+    }
+
+    .book-detail-cover-frame {
+        max-width: 220px;
+        margin: 0 auto;
     }
 
     .form-grid-3 {

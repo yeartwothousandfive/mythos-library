@@ -1,9 +1,9 @@
 /* Mythos Library — Master Stylesheet
  * Modularized by feature domain; imported in exact cascade order.
  */
-@import url("./parts/core.css?v=20261220-2");
-@import url("./parts/books.css?v=20261220-2");
-@import url("./parts/organization.css?v=20261220-2");
-@import url("./parts/notebook-stats.css?v=20261220-2");
-@import url("./parts/system.css?v=20261220-2");
-@import url("./parts/cloud-pwa.css?v=20261220-2");
+@import url("./parts/core.css?v=20261220-3");
+@import url("./parts/books.css?v=20261220-3");
+@import url("./parts/organization.css?v=20261220-3");
+@import url("./parts/notebook-stats.css?v=20261220-3");
+@import url("./parts/system.css?v=20261220-3");
+@import url("./parts/cloud-pwa.css?v=20261220-3");

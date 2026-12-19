@@ -334,7 +334,8 @@ body {
 
     .btn-read {
         min-height: 48px;
-        font-size: 1rem;
+        font-size: 0.96rem;
+        white-space: nowrap;
     }
 
     .library-header {
@@ -563,6 +564,12 @@ body {
 
     /* Native-style detail/edit screens */
     .book-detail-cover-col {
+        width: 100%;
+        max-width: 320px;
+        margin: 0 auto;
+    }
+
+    .book-detail-cover-frame {
         max-width: 220px;
         margin: 0 auto;
     }
