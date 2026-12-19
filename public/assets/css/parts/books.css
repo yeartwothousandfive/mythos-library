@@ -225,6 +225,7 @@
     font-weight: 700;
     letter-spacing: 0.04em;
     backdrop-filter: blur(4px);
+    transition: left 0.16s ease, top 0.16s ease;
 }
 
 .cover-fav-badge {

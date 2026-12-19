@@ -113,6 +113,18 @@ test('Reader CSS does not reference undefined --r-bar-bg variable', () => {
     assert.equal(readerCss.includes('--r-bar-bg'), false);
 });
 
+test('Bulk select overlays stay hidden until Select mode and do not overlap cover format badges', () => {
+    const coreCss = fs.readFileSync(path.join(ROOT, 'public/assets/css/parts/core.css'), 'utf8');
+    assert.match(coreCss, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important;/s);
+
+    const cloudCss = fs.readFileSync(path.join(ROOT, 'public/assets/css/parts/cloud-pwa.css'), 'utf8');
+    assert.match(cloudCss, /\.book-select-overlay\[hidden\]\s*\{[^}]*display:\s*none;/s);
+    assert.match(cloudCss, /body\.is-bulk-mode\s+\.book-card\s+\.cover-format-tag\s*\{[^}]*left:/s);
+
+    const libraryTpl = fs.readFileSync(path.join(ROOT, 'templates/library/index.php'), 'utf8');
+    assert.equal(libraryTpl.includes('<label class="book-select-overlay" hidden>'), true);
+});
+
 test('All PHP templates maintain strict CSP & zero inline event handlers (on*=)', () => {
     const walk = (dir) => {
         const out = [];

@@ -180,6 +180,15 @@
     cursor: pointer;
 }
 
+.book-select-overlay[hidden] {
+    display: none;
+}
+
+body.is-bulk-mode .book-card .cover-format-tag {
+    top: 0.68rem;
+    left: calc(0.5rem + 30px + 0.4rem);
+}
+
 .bulk-checkbox {
     width: 17px;
     height: 17px;
