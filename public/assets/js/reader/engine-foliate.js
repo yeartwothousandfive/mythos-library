@@ -1,7 +1,7 @@
 /* Mythos Library — foliate-js reader engine (EPUB, MOBI/AZW3, CBZ comics)
    Phase 5: visual CFI highlights via Overlayer, text-selection toolbar hooks, & position jumping */
 
-import { makeBook } from '../../vendor/foliate-js/view.js';
+import { makeBook } from '../../vendor/foliate-js/view.js?v=2';
 import { Overlayer } from '../../vendor/foliate-js/overlayer.js';
 
 const FONT_STACKS = {
@@ -57,7 +57,8 @@ function buildReflowCss(prefs, themeName, colors) {
         :root {
             color-scheme: ${themeName === 'dark' ? 'dark' : 'light'};
             --overlayer-highlight-opacity: ${themeName === 'dark' ? '0.34' : '0.36'};
-            overscroll-behavior-y: contain;
+            /* Allow scroll chaining from the full-height non-scrolling iframe up to foliate-paginator #container */
+            overscroll-behavior: auto !important;
         }
         html, body {
             background: ${colors.bg} !important;
@@ -247,20 +248,35 @@ export async function mount(ctx) {
         }
     }
 
+    let lastAppliedCss = '';
+    let lastStyledDoc = null;
+
+    function setAttrIfChanged(el, name, value) {
+        if (el.getAttribute(name) !== value) {
+            el.setAttribute(name, value);
+        }
+    }
+
     function applyRendererAttributes() {
         const renderer = view.renderer;
         if (!renderer) return;
 
         if (isFixed()) {
-            renderer.setAttribute('zoom', currentPrefs.comicFit === 'width' ? 'fit-width' : 'fit-page');
+            setAttrIfChanged(renderer, 'zoom', currentPrefs.comicFit === 'width' ? 'fit-width' : 'fit-page');
         } else {
             const narrow = window.innerWidth < 640;
-            renderer.setAttribute('flow', currentPrefs.flow === 'scrolled' ? 'scrolled' : 'paginated');
-            renderer.setAttribute('margin', narrow ? '26px' : '44px');
-            renderer.setAttribute('gap', narrow ? '4%' : '6%');
-            renderer.setAttribute('max-inline-size', '720px');
-            renderer.setAttribute('max-column-count', '2');
-            renderer.setStyles?.(buildReflowCss(currentPrefs, currentThemeName, currentColors));
+            setAttrIfChanged(renderer, 'flow', currentPrefs.flow === 'scrolled' ? 'scrolled' : 'paginated');
+            setAttrIfChanged(renderer, 'margin', narrow ? '26px' : '44px');
+            setAttrIfChanged(renderer, 'gap', narrow ? '4%' : '6%');
+            setAttrIfChanged(renderer, 'max-inline-size', '720px');
+            setAttrIfChanged(renderer, 'max-column-count', '2');
+            const css = buildReflowCss(currentPrefs, currentThemeName, currentColors);
+            const activeDoc = renderer.getContents?.()[0]?.doc || null;
+            if (css !== lastAppliedCss || activeDoc !== lastStyledDoc) {
+                lastAppliedCss = css;
+                lastStyledDoc = activeDoc;
+                renderer.setStyles?.(css);
+            }
         }
     }
 
@@ -572,7 +588,10 @@ export async function mount(ctx) {
         if (detail?.doc) {
             attachDocumentInteractions(detail.doc, detail.index ?? currentSectionIndex);
             if (!isFixed()) {
-                view.renderer?.setStyles?.(buildReflowCss(currentPrefs, currentThemeName, currentColors));
+                const css = buildReflowCss(currentPrefs, currentThemeName, currentColors);
+                lastAppliedCss = css;
+                lastStyledDoc = detail.doc;
+                view.renderer?.setStyles?.(css);
                 window.setTimeout(() => updateScrollNavBar(), 160);
             }
         }
@@ -699,7 +718,15 @@ export async function mount(ctx) {
         await view.init({ showTextStart: !fixedLayout });
     }
 
-    const onResize = () => applyRendererAttributes();
+    let lastInnerWidth = window.innerWidth;
+    const onResize = () => {
+        const nextWidth = window.innerWidth;
+        const widthChanged = nextWidth !== lastInnerWidth;
+        lastInnerWidth = nextWidth;
+        // In scrolled mode, ignore viewport height-only resizes (e.g. mobile URL bar collapse while scrolling)
+        if (!isFixed() && currentPrefs.flow === 'scrolled' && !widthChanged) return;
+        applyRendererAttributes();
+    };
     window.addEventListener('resize', onResize, { passive: true });
 
     let rebuildingDirection = false;

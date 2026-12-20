@@ -166,10 +166,12 @@ async function fetchBookBlob() {
 
 /* ------------------------------------------------------------------ boot */
 
+const ASSET_QUERY = new URL(import.meta.url).search;
+
 const ENGINES = {
-    foliate: () => import('./engine-foliate.js'),
-    pdf: () => import('./engine-pdf.js'),
-    txt: () => import('./engine-txt.js'),
+    foliate: () => import(`./engine-foliate.js${ASSET_QUERY}`),
+    pdf: () => import(`./engine-pdf.js${ASSET_QUERY}`),
+    txt: () => import(`./engine-txt.js${ASSET_QUERY}`),
 };
 
 async function boot() {

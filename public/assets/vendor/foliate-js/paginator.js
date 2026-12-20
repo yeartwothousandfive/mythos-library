@@ -220,6 +220,7 @@ class View {
     #column = true
     #size
     #layout = {}
+    #lastExpandedSize = null
     constructor({ container, onExpand }) {
         this.container = container
         this.onExpand = onExpand
@@ -311,6 +312,7 @@ class View {
         if (!layout) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
+        this.#lastExpandedSize = null
         if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
     }
@@ -321,11 +323,15 @@ class View {
             'box-sizing': 'border-box',
             'padding': vertical ? `${gap}px 0` : `0 ${gap}px`,
             'column-width': 'auto',
+            'column-gap': 'normal',
+            'column-fill': 'balance',
+            'overflow': 'visible',
             'height': 'auto',
             'width': 'auto',
         })
         setStylesImportant(doc.body, {
             [vertical ? 'max-height' : 'max-width']: `${columnWidth}px`,
+            [vertical ? 'width' : 'height']: 'auto',
             'margin': 'auto',
         })
         this.setImageSize()
@@ -414,15 +420,18 @@ class View {
         } else {
             const side = this.#vertical ? 'width' : 'height'
             const otherSide = this.#vertical ? 'height' : 'width'
-            const contentSize = documentElement.getBoundingClientRect()[side]
-            const expandedSize = contentSize
             const { margin } = this.#layout
             const padding = this.#vertical ? `0 ${margin}px` : `${margin}px 0`
+            // Reset cross-axis dimensions first so measurement uses the actual viewport width/height
             this.#element.style.padding = padding
-            this.#iframe.style[side] = `${expandedSize}px`
-            this.#element.style[side] = `${expandedSize}px`
             this.#iframe.style[otherSide] = '100%'
             this.#element.style[otherSide] = '100%'
+            const contentSize = documentElement.getBoundingClientRect()[side]
+            const expandedSize = Math.max(contentSize, 1)
+            const prevSize = this.#lastExpandedSize
+            this.#lastExpandedSize = expandedSize
+            this.#iframe.style[side] = `${expandedSize}px`
+            this.#element.style[side] = `${expandedSize}px`
             if (this.#overlayer) {
                 this.#overlayer.element.style.margin = padding
                 this.#overlayer.element.style.left = '0'
@@ -430,6 +439,7 @@ class View {
                 this.#overlayer.element.style[side] = `${expandedSize}px`
                 this.#overlayer.redraw()
             }
+            if (prevSize !== null && Math.abs(expandedSize - prevSize) < 1) return
         }
         this.onExpand()
     }
@@ -452,7 +462,22 @@ export class Paginator extends HTMLElement {
         'max-inline-size', 'max-block-size', 'max-column-count',
     ]
     #root = this.attachShadow({ mode: 'closed' })
-    #observer = new ResizeObserver(() => this.render())
+    #lastInlineSize = 0
+    #lastBlockSize = 0
+    #observer = new ResizeObserver(() => {
+        const { width, height } = this.#container.getBoundingClientRect()
+        if (!width || !height) return
+        const inlineSize = this.#vertical ? height : width
+        const blockSize = this.#vertical ? width : height
+        if (this.scrolled && this.#lastInlineSize === inlineSize) {
+            this.#lastBlockSize = blockSize
+            return
+        }
+        if (this.#lastInlineSize === inlineSize && this.#lastBlockSize === blockSize) return
+        this.#lastInlineSize = inlineSize
+        this.#lastBlockSize = blockSize
+        this.render()
+    })
     #top
     #background
     #container
@@ -537,6 +562,12 @@ export class Paginator extends HTMLElement {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
             overflow: auto;
+            overscroll-behavior: contain;
+            -webkit-overflow-scrolling: touch;
+        }
+        :host([flow="scrolled"]) #header,
+        :host([flow="scrolled"]) #footer {
+            display: none;
         }
         #header {
             grid-column: 3 / 4;
@@ -650,7 +681,8 @@ export class Paginator extends HTMLElement {
         }
         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
     }
-    attributeChangedCallback(name, _, value) {
+    attributeChangedCallback(name, oldValue, value) {
+        if (oldValue === value) return
         switch (name) {
             case 'flow':
                 this.render()
@@ -750,7 +782,8 @@ export class Paginator extends HTMLElement {
             this.#header.replaceChildren()
             this.#footer.replaceChildren()
 
-            return { flow, margin, gap, columnWidth }
+            this.#container[vertical ? 'scrollTop' : 'scrollLeft'] = 0
+            return { flow, width, height, margin, gap, columnWidth }
         }
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
@@ -855,7 +888,7 @@ export class Paginator extends HTMLElement {
     }
     #onTouchMove(e) {
         const state = this.#touchState
-        if (state.pinched) return
+        if (!state || state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
         if (this.scrolled || state.pinched) return
         if (e.touches.length > 1) {
@@ -919,6 +952,7 @@ export class Paginator extends HTMLElement {
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
+            this.#justAnchored = false
             return
         }
         // FIXME: vertical-rl only, not -lr
@@ -931,9 +965,11 @@ export class Paginator extends HTMLElement {
             this.#afterScroll(reason)
         })
         else {
+            const before = element[scrollProp]
             element[scrollProp] = offset
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
+            if (element[scrollProp] === before) this.#justAnchored = false
         }
     }
     async #scrollToPage(page, reason, smooth) {
@@ -984,7 +1020,7 @@ export class Paginator extends HTMLElement {
 
         const index = this.#index
         const detail = { reason, range, index }
-        if (this.scrolled) detail.fraction = this.start / this.viewSize
+        if (this.scrolled) detail.fraction = this.viewSize > 0 ? this.start / this.viewSize : 0
         else if (this.pages > 0) {
             const { page, pages } = this
             this.#header.style.visibility = page > 1 ? 'visible' : 'hidden'

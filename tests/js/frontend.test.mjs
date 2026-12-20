@@ -196,3 +196,53 @@ test('Frontend regressions: confirm dialog reset, list-view pagination, cross-re
     const readerCss = fs.readFileSync(path.join(ROOT, 'public/assets/css/reader.css'), 'utf8');
     assert.equal(readerCss.includes('--r-danger: #a42626'), true, 'Light reader theme defines WCAG AA danger color');
 });
+
+test('Scroll mode allows scroll chaining out of chapter iframe and prevents resize/anchor snap-backs', () => {
+    const foliate = fs.readFileSync(path.join(ROOT, 'public/assets/js/reader/engine-foliate.js'), 'utf8');
+    assert.equal(
+        /overscroll-behavior(?:-y)?\s*:\s*(?:contain|none)/i.test(foliate),
+        false,
+        'Chapter iframe stylesheet must never set overscroll-behavior contain/none (it blocks scroll chaining to #container)'
+    );
+    assert.equal(
+        foliate.includes('overscroll-behavior: auto !important;'),
+        true,
+        'Chapter iframe :root enforces overscroll-behavior: auto so EPUB styles cannot trap scrolling'
+    );
+    assert.equal(
+        foliate.includes('setAttrIfChanged('),
+        true,
+        'engine-foliate should avoid rewriting unchanged renderer attributes'
+    );
+
+    const paginator = fs.readFileSync(path.join(ROOT, 'public/assets/vendor/foliate-js/paginator.js'), 'utf8');
+    assert.match(
+        paginator,
+        /:host\(\[flow="scrolled"\]\)\s+#container\s*\{[^}]*overflow:\s*auto;[^}]*overscroll-behavior:\s*contain;/s,
+        'foliate-paginator #container owns scroll and overscroll containment in scrolled mode'
+    );
+    assert.equal(
+        paginator.includes('if (oldValue === value) return'),
+        true,
+        'attributeChangedCallback ignores no-op attribute writes'
+    );
+    assert.equal(
+        paginator.includes('if (this.scrolled && this.#lastInlineSize === inlineSize)'),
+        true,
+        'ResizeObserver ignores viewport height-only resizes in scrolled mode (mobile URL bar show/hide)'
+    );
+    const resetIdx = paginator.indexOf("this.#iframe.style[otherSide] = '100%'", paginator.indexOf('} else {'));
+    const measureIdx = paginator.indexOf('const contentSize = documentElement.getBoundingClientRect()[side]');
+    assert.equal(
+        resetIdx > 0 && measureIdx > resetIdx,
+        true,
+        'View.expand() resets cross-axis size to 100% before measuring scrolled contentSize'
+    );
+
+    const readerApp = fs.readFileSync(path.join(ROOT, 'public/assets/js/reader/app.js'), 'utf8');
+    assert.equal(
+        readerApp.includes('const ASSET_QUERY = new URL(import.meta.url).search;'),
+        true,
+        'Reader entry propagates cache-busting query string to dynamic engine imports'
+    );
+});
