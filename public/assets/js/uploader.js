@@ -184,12 +184,18 @@
     async function generatePdfCoverBase64(file) {
         // Avoid decoding massive >60 MB PDFs in mobile browser RAM during upload
         if (!file || file.size > 60 * 1024 * 1024) return null;
+        let pdf = null;
         try {
             if (!pdfjsPromise) {
-                pdfjsPromise = import('/assets/vendor/pdfjs/pdf.min.js').then((lib) => {
-                    lib.GlobalWorkerOptions.workerSrc = '/assets/vendor/pdfjs/pdf.worker.min.js';
-                    return lib;
-                });
+                pdfjsPromise = import('/assets/vendor/pdfjs/pdf.min.js')
+                    .then((lib) => {
+                        lib.GlobalWorkerOptions.workerSrc = '/assets/vendor/pdfjs/pdf.worker.min.js';
+                        return lib;
+                    })
+                    .catch((err) => {
+                        pdfjsPromise = null;
+                        throw err;
+                    });
             }
             const pdfjsLib = await pdfjsPromise;
             const data = new Uint8Array(await file.arrayBuffer());
@@ -203,7 +209,7 @@
                 useSystemFonts: true,
                 isEvalSupported: false,
             });
-            const pdf = await loadingTask.promise;
+            pdf = await loadingTask.promise;
             const page = await pdf.getPage(1);
             const baseVp = page.getViewport({ scale: 1 });
             const targetWidth = 560;
@@ -215,7 +221,6 @@
             canvas.height = Math.max(1, Math.round(vp.height));
             const ctx = canvas.getContext('2d');
             if (!ctx) {
-                await pdf.destroy();
                 return null;
             }
             ctx.fillStyle = '#ffffff';
@@ -223,10 +228,13 @@
 
             await page.render({ canvasContext: ctx, viewport: vp }).promise;
             const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
-            await pdf.destroy();
             return dataUrl && dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
         } catch {
             return null;
+        } finally {
+            if (pdf) {
+                try { await pdf.destroy(); } catch {}
+            }
         }
     }
 
@@ -517,7 +525,7 @@
             startBtn.addEventListener('click', async () => {
                 if (isUploading || queuedFiles.length === 0) return;
 
-                const readyItems = queuedFiles.filter((q) => q.state === 'ready');
+                const readyItems = queuedFiles.filter((q) => q.state === 'ready' || q.state === 'error');
                 if (readyItems.length === 0) return;
 
                 isUploading = true;
@@ -550,6 +558,7 @@
                             },
                             onProgress: (pct) => {
                                 item.progress = pct;
+                                window.__mythosMarkActivity?.();
                                 const row = queueEl ? queueEl.querySelector('[data-queue-index="' + queuedFiles.indexOf(item) + '"] progress') : null;
                                 if (row) {
                                     row.value = pct;

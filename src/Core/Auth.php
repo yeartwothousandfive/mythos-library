@@ -36,6 +36,10 @@ final class Auth
             return;
         }
 
+        // Enforce strict session mode and cookie-only IDs even on non-Docker PHP runtimes
+        @ini_set('session.use_strict_mode', '1');
+        @ini_set('session.use_only_cookies', '1');
+
         $handler = new DbSessionHandler($this->pdo, $this->config->sessionIdleSeconds());
         session_set_save_handler($handler, true);
 
@@ -100,12 +104,23 @@ final class Auth
             return ['ok' => false, 'reason' => 'not_configured'];
         }
 
-        $lockedSeconds = $this->rateLimiter->remainingLockoutSeconds();
-        if ($lockedSeconds > 0) {
+        // Per-IP burst filter before reserving a global attempt slot
+        $ipBucket = $this->rateLimiter->consumeBucket('web_login', $clientIp, 20, 300);
+        if (!$ipBucket['allowed']) {
             return [
                 'ok' => false,
                 'reason' => 'locked',
-                'locked_seconds' => $lockedSeconds,
+                'locked_seconds' => $ipBucket['retry_after'],
+            ];
+        }
+
+        // Atomically reserve an attempt slot BEFORE running Argon2id to close concurrent brute-force races
+        $attempt = $this->rateLimiter->reserveAttempt($clientIp);
+        if (!$attempt['allowed']) {
+            return [
+                'ok' => false,
+                'reason' => 'locked',
+                'locked_seconds' => $attempt['locked_seconds'],
             ];
         }
 
@@ -116,32 +131,31 @@ final class Auth
         $verified = $validFormat && $hashMatch;
 
         if (!$verified) {
-            $failure = $this->rateLimiter->recordFailure($clientIp);
             $this->audit?->record(
-                $failure['locked_seconds'] > 0 ? 'auth.lockout' : 'auth.login_failed',
+                $attempt['locked_seconds'] > 0 ? 'auth.lockout' : 'auth.login_failed',
                 'denied',
                 $clientIp,
                 null,
                 [
-                    'failed_count' => $failure['failed_count'],
-                    'locked_seconds' => $failure['locked_seconds'],
+                    'failed_count' => $attempt['failed_count'],
+                    'locked_seconds' => $attempt['locked_seconds'],
                 ]
             );
             // Small randomized delay slows automated guessing without harming UX
             usleep(random_int(150000, 350000));
 
-            if ($failure['locked_seconds'] > 0) {
+            if ($attempt['locked_seconds'] > 0) {
                 return [
                     'ok' => false,
                     'reason' => 'locked',
-                    'locked_seconds' => $failure['locked_seconds'],
+                    'locked_seconds' => $attempt['locked_seconds'],
                 ];
             }
 
             return [
                 'ok' => false,
                 'reason' => 'invalid_pin',
-                'attempts_until_lock' => $failure['attempts_until_lock'],
+                'attempts_until_lock' => $attempt['attempts_until_lock'],
             ];
         }
 
@@ -210,8 +224,14 @@ final class Auth
             !str_starts_with($next, '/') ||
             str_starts_with($next, '//') ||
             str_starts_with($next, '/\\') ||
-            preg_match('/[\r\n\x00]/', $next) === 1
+            preg_match('/[\x00-\x1F\x7F\\\\]/', $next) === 1
         ) {
+            return '/library';
+        }
+
+        $parsedScheme = parse_url($next, PHP_URL_SCHEME);
+        $parsedHost = parse_url($next, PHP_URL_HOST);
+        if ($parsedScheme !== null || $parsedHost !== null) {
             return '/library';
         }
 

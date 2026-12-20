@@ -126,11 +126,18 @@ final class OrganizationRepository
             ? mb_substr(trim($description), 0, 2000, 'UTF-8')
             : null;
 
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO `collections` (name, description, created_at) VALUES (?, ?, ?)'
-        );
-        $stmt->execute([$cleanName, $cleanDesc, gmdate('Y-m-d H:i:s')]);
-        return ['ok' => true, 'id' => (int) $this->pdo->lastInsertId()];
+        try {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO `collections` (name, description, created_at) VALUES (?, ?, ?)'
+            );
+            $stmt->execute([$cleanName, $cleanDesc, gmdate('Y-m-d H:i:s')]);
+            return ['ok' => true, 'id' => (int) $this->pdo->lastInsertId()];
+        } catch (\PDOException $e) {
+            if ((string) $e->getCode() === '23000') {
+                return ['ok' => false, 'error' => 'A collection with that name already exists.'];
+            }
+            throw $e;
+        }
     }
 
     /**
@@ -155,9 +162,16 @@ final class OrganizationRepository
             ? mb_substr(trim($description), 0, 2000, 'UTF-8')
             : null;
 
-        $stmt = $this->pdo->prepare('UPDATE `collections` SET name = ?, description = ? WHERE id = ?');
-        $stmt->execute([$cleanName, $cleanDesc, $id]);
-        return ['ok' => true];
+        try {
+            $stmt = $this->pdo->prepare('UPDATE `collections` SET name = ?, description = ? WHERE id = ?');
+            $stmt->execute([$cleanName, $cleanDesc, $id]);
+            return ['ok' => true];
+        } catch (\PDOException $e) {
+            if ((string) $e->getCode() === '23000') {
+                return ['ok' => false, 'error' => 'Another collection already uses that name.'];
+            }
+            throw $e;
+        }
     }
 
     public function deleteCollection(int $id): bool

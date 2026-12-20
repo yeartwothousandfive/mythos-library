@@ -164,7 +164,7 @@ final class BookExtractor
                 if (isset($dc->creator)) {
                     foreach ($dc->creator as $creator) {
                         $name = self::cleanText((string) $creator, 255);
-                        if ($name !== null && !in_array($name, $result['authors'], true)) {
+                        if ($name !== null && !in_array($name, $result['authors'], true) && count($result['authors']) < 25) {
                             $result['authors'][] = $name;
                         }
                     }
@@ -323,7 +323,7 @@ final class BookExtractor
                     if ($writerRaw !== '') {
                         foreach (explode(',', $writerRaw) as $w) {
                             $cleanW = self::cleanText($w, 255);
-                            if ($cleanW !== null && !in_array($cleanW, $result['authors'], true)) {
+                            if ($cleanW !== null && !in_array($cleanW, $result['authors'], true) && count($result['authors']) < 25) {
                                 $result['authors'][] = $cleanW;
                             }
                         }
@@ -333,7 +333,7 @@ final class BookExtractor
                     if ($genreRaw !== '') {
                         foreach (explode(',', $genreRaw) as $g) {
                             $cleanG = self::cleanText($g, 120);
-                            if ($cleanG !== null && !in_array($cleanG, $result['genres'], true)) {
+                            if ($cleanG !== null && !in_array($cleanG, $result['genres'], true) && count($result['genres']) < 12) {
                                 $result['genres'][] = $cleanG;
                             }
                         }

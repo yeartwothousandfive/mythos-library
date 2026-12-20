@@ -224,12 +224,19 @@ async function boot() {
         };
 
         const mountPromise = engine.mount(ctx);
+        let timedOut = false;
         let timeoutId = 0;
         const timeoutPromise = new Promise((_, reject) => {
             timeoutId = window.setTimeout(() => {
+                timedOut = true;
                 reject(new Error(`Timed out during "${getLoadingStep()}". Try reloading or downloading the file.`));
             }, 15000);
         });
+        mountPromise.then((ctrl) => {
+            if (timedOut) {
+                try { ctrl?.destroy?.(); } catch {}
+            }
+        }).catch(() => {});
         try {
             readerRef.controller = await Promise.race([mountPromise, timeoutPromise]);
         } finally {

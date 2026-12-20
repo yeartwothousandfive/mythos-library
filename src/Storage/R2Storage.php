@@ -235,11 +235,16 @@ final class R2Storage implements StorageInterface
             return false;
         }
 
+        $ok = false;
         try {
             $result = $this->signedRequest('GET', $key, '', [], $fp);
-            return $result['status'] >= 200 && $result['status'] < 300;
+            $ok = $result['status'] >= 200 && $result['status'] < 300;
+            return $ok;
         } finally {
             fclose($fp);
+            if (!$ok) {
+                @unlink($localPath);
+            }
         }
     }
 
@@ -306,6 +311,28 @@ final class R2Storage implements StorageInterface
 
         $result = $this->signedRequest('DELETE', $key);
         return $result['status'] === 204 || $result['status'] === 200 || $result['status'] === 404;
+    }
+
+    /**
+     * Lightweight single-request connectivity probe (`max-keys=1`) for preflight health checks.
+     */
+    public function probeConnectivity(string $prefix = 'books/'): void
+    {
+        $this->assertConfigured();
+
+        $query = [
+            'list-type' => '2',
+            'max-keys' => '1',
+        ];
+        $cleanPrefix = ltrim($prefix, '/');
+        if ($cleanPrefix !== '') {
+            $query['prefix'] = $cleanPrefix;
+        }
+
+        $result = $this->signedRequest('GET', '', '', [], null, $query);
+        if ($result['status'] < 200 || $result['status'] >= 300) {
+            throw new RuntimeException(self::formatHttpError('R2 Probe', $result['status'], $result['body']));
+        }
     }
 
     /**

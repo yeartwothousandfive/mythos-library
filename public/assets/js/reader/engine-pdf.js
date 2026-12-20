@@ -118,6 +118,10 @@ export async function mount(ctx) {
             canvas.height = 0;
             canvas.remove();
         }
+        if (slot.pageProxy) {
+            try { slot.pageProxy.cleanup?.(); } catch {}
+            slot.pageProxy = null;
+        }
         slot.renderedZoom = 0;
     }
 

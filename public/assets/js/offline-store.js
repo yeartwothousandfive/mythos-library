@@ -236,50 +236,63 @@
         }
     }
 
+    let inFlightProgressFlush = null;
+
     async function flushPendingProgress(csrfToken) {
         if (!isSupported() || !navigator.onLine || !csrfToken) return { synced: 0, conflicts: 0 };
-        const pending = await listPendingProgress();
-        if (pending.length === 0) return { synced: 0, conflicts: 0 };
+        if (inFlightProgressFlush) return inFlightProgressFlush;
 
-        let synced = 0;
-        let conflicts = 0;
-        for (const item of pending) {
-            try {
-                const response = await fetch(`/api/books/${encodeURIComponent(item.bookId)}/progress`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                        'X-Requested-With': 'fetch',
-                        'X-CSRF-Token': csrfToken,
-                    },
-                    credentials: 'same-origin',
-                    body: JSON.stringify({
-                        _csrf: csrfToken,
-                        format: item.format,
-                        file_id: item.fileId,
-                        position: item.position,
-                        label: item.label,
-                        percent: item.percent,
-                        base_updated_at: item.baseUpdatedAt || null,
-                    }),
-                });
-                if (response.ok) {
-                    await removePendingProgress(item.key);
-                    synced++;
-                } else if (response.status === 409) {
-                    // Server has newer progress from another device; drop stale offline entry so we don't clobber
-                    await removePendingProgress(item.key);
-                    conflicts++;
-                } else if (response.status === 401) {
+        inFlightProgressFlush = (async () => {
+            const pending = await listPendingProgress();
+            if (pending.length === 0) return { synced: 0, conflicts: 0 };
+
+            let synced = 0;
+            let conflicts = 0;
+            for (const item of pending) {
+                try {
+                    const response = await fetch(`/api/books/${encodeURIComponent(item.bookId)}/progress`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Accept: 'application/json',
+                            'X-Requested-With': 'fetch',
+                            'X-CSRF-Token': csrfToken,
+                        },
+                        credentials: 'same-origin',
+                        body: JSON.stringify({
+                            _csrf: csrfToken,
+                            format: item.format,
+                            file_id: item.fileId,
+                            position: item.position,
+                            label: item.label,
+                            percent: item.percent,
+                            base_updated_at: item.baseUpdatedAt || null,
+                        }),
+                    });
+                    if (response.ok) {
+                        await removePendingProgress(item.key);
+                        synced++;
+                    } else if (response.status === 409) {
+                        // Server has newer progress from another device; drop stale offline entry so we don't clobber
+                        await removePendingProgress(item.key);
+                        conflicts++;
+                    } else if (response.status === 400 || response.status === 404 || response.status === 422) {
+                        // Permanent client/missing-book error: discard poison pill so it never loops forever
+                        await removePendingProgress(item.key);
+                    } else if (response.status === 401 || response.status === 403) {
+                        break;
+                    }
+                } catch {
+                    // Still offline — keep queued for next reconnect
                     break;
                 }
-            } catch {
-                // Still offline — keep queued for next reconnect
-                break;
             }
-        }
-        return { synced, conflicts };
+            return { synced, conflicts };
+        })().finally(() => {
+            inFlightProgressFlush = null;
+        });
+
+        return inFlightProgressFlush;
     }
 
     async function consumeSharedFiles() {
@@ -306,12 +319,24 @@
     async function getStats() {
         const books = await listPinnedBooks();
         const pending = await listPendingProgress();
+        let shareCount = 0;
+        if (isSupported()) {
+            try {
+                const db = await openDb();
+                const tx = db.transaction(STORE_SHARE, 'readonly');
+                const rows = await reqPromise(tx.objectStore(STORE_SHARE).getAll());
+                shareCount = Array.isArray(rows) ? rows.length : 0;
+            } catch {
+                shareCount = 0;
+            }
+        }
         const totalBytes = books.reduce((sum, b) => sum + (b.size || 0), 0);
         return {
             supported: isSupported(),
             count: books.length,
             totalBytes,
-            pendingSyncCount: pending.length,
+            pendingSyncCount: pending.length + shareCount,
+            sharedQueueCount: shareCount,
             books,
         };
     }

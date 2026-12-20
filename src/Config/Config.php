@@ -6,17 +6,30 @@ namespace Mythos\Config;
 
 final class Config
 {
+    /** @var list<string> */
+    public const DEFAULT_TRUSTED_PROXIES = [
+        '127.0.0.1',
+        '::1',
+        '10.0.0.0/8',
+        '100.64.0.0/10',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+        'fc00::/7',
+    ];
+
     /** @var array<string, string> */
     private array $values;
     private string $rootDir;
+    private bool $useAmbientEnv;
 
     /**
      * @param array<string, string> $values
      */
-    private function __construct(string $rootDir, array $values)
+    private function __construct(string $rootDir, array $values, bool $useAmbientEnv = true)
     {
         $this->rootDir = $rootDir;
         $this->values = $values;
+        $this->useAmbientEnv = $useAmbientEnv;
     }
 
     public static function load(string $rootDir): self
@@ -31,12 +44,12 @@ final class Config
             }
         }
         foreach ($_SERVER as $k => $v) {
-            if (is_string($k) && is_string($v) && !isset($merged[$k])) {
+            if (is_string($k) && is_string($v) && !str_starts_with($k, 'HTTP_') && !isset($merged[$k])) {
                 $merged[$k] = $v;
             }
         }
 
-        return new self($rootDir, $merged);
+        return new self($rootDir, $merged, true);
     }
 
     /**
@@ -44,14 +57,16 @@ final class Config
      */
     public static function fromArray(string $rootDir, array $overrides): self
     {
-        return new self($rootDir, $overrides);
+        return new self($rootDir, $overrides, false);
     }
 
     public function get(string $key, string $default = ''): string
     {
-        $envVal = getenv($key);
-        if (is_string($envVal) && $envVal !== '') {
-            return $envVal;
+        if ($this->useAmbientEnv) {
+            $envVal = getenv($key);
+            if (is_string($envVal) && $envVal !== '') {
+                return $envVal;
+            }
         }
         return $this->values[$key] ?? $default;
     }
@@ -179,7 +194,7 @@ final class Config
     {
         $raw = trim($this->get('TRUSTED_PROXIES', ''));
         if ($raw === '') {
-            return ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+            return self::DEFAULT_TRUSTED_PROXIES;
         }
         if (strtolower($raw) === 'none') {
             return [];

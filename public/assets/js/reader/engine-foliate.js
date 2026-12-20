@@ -402,10 +402,12 @@ export async function mount(ctx) {
 
         doc.addEventListener('click', (event) => {
             if (event.defaultPrevented || moved || Date.now() - downTime > 500) return;
-            if (event.target instanceof Element && event.target.closest('a[href], button, input, select, textarea, summary, details, video, audio')) {
+            const clickTarget = event.target;
+            if (clickTarget && typeof clickTarget.closest === 'function'
+                && clickTarget.closest('a[href], button, input, select, textarea, summary, details, video, audio')) {
                 return;
             }
-            const sel = doc.getSelection?.();
+            const sel = doc.defaultView?.getSelection?.();
             if (sel && sel.toString().trim().length > 0) return;
 
             const frame = doc.defaultView?.frameElement;

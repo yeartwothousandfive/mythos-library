@@ -300,11 +300,11 @@ return static function (array &$state): void {
     $hlDel = $router->dispatch(new Request('DELETE', "/api/v1/books/{$mobileBookId}/highlights/{$hlId}", [], [], $authHeaders), $auth, $view);
     assertTrue($hlDel->status() === 200, 'DELETE /api/v1/books/{id}/highlights/{itemId} deletes highlight cleanly');
 
-    // 16h. Favorite, Status, Rating, Metadata PATCH & Book DELETE
+    // 16h. Favorite, Status, Rating, Metadata PATCH, Filters, Sessions & Book DELETE
     $favRes = $router->dispatch(new Request('POST', "/api/v1/books/{$mobileBookId}/favorite", [], [], $authHeaders), $auth, $view);
     $statRes = $router->dispatch(new Request('POST', "/api/v1/books/{$mobileBookId}/status", [], [], $authHeaders, '127.0.0.1', false, (string) json_encode(['reading_status' => 'reading'])), $auth, $view);
     $rateRes = $router->dispatch(new Request('POST', "/api/v1/books/{$mobileBookId}/rating", [], [], $authHeaders, '127.0.0.1', false, (string) json_encode(['rating' => 5])), $auth, $view);
-    $patchBookRes = $router->dispatch(new Request('PATCH', "/api/v1/books/{$mobileBookId}", [], [], $authHeaders, '127.0.0.1', false, (string) json_encode(['subtitle' => 'Earthsea #1'])), $auth, $view);
+    $patchBookRes = $router->dispatch(new Request('PATCH', "/api/v1/books/{$mobileBookId}", [], [], $authHeaders, '127.0.0.1', false, (string) json_encode(['subtitle' => 'Earthsea #1', 'tags' => ['mobile-filter-tag']])), $auth, $view);
     $patchBookData = json_decode($patchBookRes->body(), true);
     assertTrue(
         $favRes->status() === 200
@@ -313,6 +313,91 @@ return static function (array &$state): void {
         && $patchBookRes->status() === 200
         && ($patchBookData['book']['subtitle'] ?? '') === 'Earthsea #1',
         'Mobile API updates favorite, status, rating, and book metadata cleanly'
+    );
+
+    // Regression: malformed/missing rating payload returns 422 instead of wiping rating; explicit null clears it
+    $badRateRes = $router->dispatch(new Request('POST', "/api/v1/books/{$mobileBookId}/rating", [], [], $authHeaders, '127.0.0.1', false, '{}'), $auth, $view);
+    $afterBadRate = $repo->findBookById($mobileBookId);
+    $clearRateRes = $router->dispatch(new Request('POST', "/api/v1/books/{$mobileBookId}/rating", [], [], $authHeaders, '127.0.0.1', false, (string) json_encode(['rating' => null])), $auth, $view);
+    $afterClearRate = $repo->findBookById($mobileBookId);
+    assertTrue(
+        $badRateRes->status() === 422
+        && (int) ($afterBadRate['personal_rating'] ?? 0) === 5
+        && $clearRateRes->status() === 200
+        && is_array($afterClearRate)
+        && $afterClearRate['personal_rating'] === null,
+        'POST /api/v1/books/{id}/rating rejects missing key with 422 and clears rating on explicit null'
+    );
+
+    // Regression: invalid reading_status on PATCH returns 422 instead of coercing to not_started
+    $badPatchRes = $router->dispatch(new Request('PATCH', "/api/v1/books/{$mobileBookId}", [], [], $authHeaders, '127.0.0.1', false, (string) json_encode(['reading_status' => 'bogus_status'])), $auth, $view);
+    assertTrue($badPatchRes->status() === 422, 'PATCH /api/v1/books/{id} rejects invalid reading_status with 422');
+
+    // Regression: GET /api/v1/books tag filter matches BookRepository filter keys (not silently ignored)
+    $tagId = (int) ($patchBookData['book']['tag_items'][0]['id'] ?? 0);
+    $filteredListRes = $router->dispatch(new Request('GET', '/api/v1/books', ['tag' => (string) $tagId], [], $authHeaders), $auth, $view);
+    $filteredListData = json_decode($filteredListRes->body(), true);
+    $nonMatchingListRes = $router->dispatch(new Request('GET', '/api/v1/books', ['tag' => '999999'], [], $authHeaders), $auth, $view);
+    $nonMatchingListData = json_decode($nonMatchingListRes->body(), true);
+    assertTrue(
+        $filteredListRes->status() === 200
+        && $tagId > 0
+        && count($filteredListData['books'] ?? []) === 1
+        && (int) ($filteredListData['books'][0]['id'] ?? 0) === $mobileBookId
+        && count($nonMatchingListData['books'] ?? []) === 0,
+        'GET /api/v1/books enforces entity filters (tag/collection/series/author/genre)'
+    );
+
+    // Regression: POST + PATCH /api/v1/books/{id}/sessions/{sessionId} works when bookId != sessionId
+    $sessStartRes = $router->dispatch(new Request(
+        'POST',
+        "/api/v1/books/{$mobileBookId}/sessions",
+        [],
+        [],
+        $authHeaders,
+        '127.0.0.1',
+        false,
+        (string) json_encode(['format' => 'epub', 'file_id' => $mobileFileId, 'progress_start' => 10.0])
+    ), $auth, $view);
+    $sessStartData = json_decode($sessStartRes->body(), true);
+    $mobileSessionId = (int) ($sessStartData['session_id'] ?? 0);
+    $sessPatchRes = $router->dispatch(new Request(
+        'PATCH',
+        "/api/v1/books/{$mobileBookId}/sessions/{$mobileSessionId}",
+        [],
+        [],
+        $authHeaders,
+        '127.0.0.1',
+        false,
+        (string) json_encode(['duration_seconds' => 180, 'progress_end' => 25.5])
+    ), $auth, $view);
+    assertTrue(
+        $sessStartRes->status() === 201 && $mobileSessionId > 0 && $sessPatchRes->status() === 200,
+        'PATCH /api/v1/books/{id}/sessions/{sessionId} updates session with correct (bookId, sessionId) order'
+    );
+
+    // Regression: GET /api/v1/sync includes existing_annotation_ids alongside existing_book_ids
+    $syncCheckRes = $router->dispatch(new Request('GET', '/api/v1/sync', [], [], $authHeaders), $auth, $view);
+    $syncCheckData = json_decode($syncCheckRes->body(), true);
+    assertTrue(
+        $syncCheckRes->status() === 200
+        && isset($syncCheckData['existing_annotation_ids']['bookmarks'])
+        && isset($syncCheckData['existing_annotation_ids']['highlights'])
+        && isset($syncCheckData['existing_annotation_ids']['notes']),
+        'GET /api/v1/sync returns existing_annotation_ids for offline annotation deletion pruning'
+    );
+
+    // Regression: DELETE /api/v1/books/{id} deletes both book file and cover objects from storage
+    $beforeDeleteBook = $repo->findBookById($mobileBookId);
+    $deletedFileKey = (string) ($beforeDeleteBook['files'][0]['storage_key'] ?? '');
+    $deletedCoverKey = (string) ($beforeDeleteBook['cover_storage_key'] ?? '');
+    $delBookRes = $router->dispatch(new Request('DELETE', "/api/v1/books/{$mobileBookId}", [], [], $authHeaders), $auth, $view);
+    assertTrue(
+        $delBookRes->status() === 200
+        && $deletedFileKey !== ''
+        && $storage->headObject($deletedFileKey) === null
+        && ($deletedCoverKey === '' || $storage->headObject($deletedCoverKey) === null),
+        'DELETE /api/v1/books/{id} removes book files and cover objects from storage without leaking orphans'
     );
 
     // 16i. /system Connected Mobile Devices panel + web revocation invalidates Bearer token immediately
@@ -337,7 +422,5 @@ return static function (array &$state): void {
         'POST /system/mobile-tokens/{id}/revoke immediately invalidates the mobile Bearer token'
     );
 
-    // Cleanup test book
-    $repo->deleteBook($mobileBookId);
     @unlink($epubPath);
 };

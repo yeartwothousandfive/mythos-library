@@ -12,6 +12,9 @@
     --r-sheet: #141e25;
     --r-control: #1f323c;
     --r-scrim: rgba(6, 11, 15, 0.65);
+    --r-danger: #f3a6a6;
+    --r-danger-bg: rgba(199, 75, 75, 0.16);
+    --r-danger-border: rgba(224, 96, 96, 0.45);
 }
 
 .reader[data-reader-theme="light"] {
@@ -25,6 +28,9 @@
     --r-sheet: #fbf7f0;
     --r-control: #efe5d3;
     --r-scrim: rgba(20, 30, 37, 0.42);
+    --r-danger: #a42626;
+    --r-danger-bg: rgba(164, 38, 38, 0.1);
+    --r-danger-border: rgba(164, 38, 38, 0.35);
 }
 
 .reader[data-reader-theme="sepia"] {
@@ -38,6 +44,9 @@
     --r-sheet: #f8efdc;
     --r-control: #e8d8b7;
     --r-scrim: rgba(32, 22, 12, 0.45);
+    --r-danger: #982424;
+    --r-danger-bg: rgba(152, 36, 36, 0.12);
+    --r-danger-border: rgba(152, 36, 36, 0.38);
 }
 
 /* ---------- Page frame ---------- */
@@ -1217,9 +1226,9 @@ html.reader-html,
 }
 
 .ra-btn-danger {
-    background: rgba(199, 75, 75, 0.16);
-    border-color: rgba(224, 96, 96, 0.45);
-    color: #f3a6a6;
+    background: var(--r-danger-bg);
+    border-color: var(--r-danger-border);
+    color: var(--r-danger);
 }
 
 .ra-list {
@@ -1322,7 +1331,7 @@ html.reader-html,
 }
 
 .ra-mini-danger {
-    color: #e48383;
+    color: var(--r-danger);
 }
 
 /* Editor sheet */

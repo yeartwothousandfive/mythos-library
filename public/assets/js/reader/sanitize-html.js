@@ -7,6 +7,8 @@
 
 const BLOCKED_TAGS = new Set([
     'script',
+    'noscript',
+    'template',
     'iframe',
     'frame',
     'frameset',
@@ -27,15 +29,33 @@ const URL_ATTRS = new Set([
     'data',
 ]);
 
+function decodeHtmlEntities(value) {
+    return value
+        .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+            const code = parseInt(hex, 16);
+            return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+        })
+        .replace(/&#([0-9]+);?/g, (_, dec) => {
+            const code = parseInt(dec, 10);
+            return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+        })
+        .replace(/&colon;?/gi, ':')
+        .replace(/&tab;?/gi, '\t')
+        .replace(/&newline;?/gi, '\n');
+}
+
 export function isDangerousUrl(value) {
     if (typeof value !== 'string') return false;
-    // Strip ASCII control characters & whitespace before protocol check (blocks "java\tscript:")
-    const normalized = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+    // Decode HTML character references and strip ASCII control chars/whitespace before protocol check
+    const normalized = decodeHtmlEntities(value).replace(/[\u0000-\u0020]+/g, '').toLowerCase();
     return (
         normalized.startsWith('javascript:')
         || normalized.startsWith('vbscript:')
         || normalized.startsWith('data:text/html')
         || normalized.startsWith('data:application/xhtml')
+        || normalized.startsWith('data:image/svg+xml')
+        || normalized.startsWith('data:text/xml')
+        || normalized.startsWith('data:application/xml')
     );
 }
 
@@ -46,19 +66,19 @@ export function sanitizeChapterHtmlString(raw) {
     if (typeof raw !== 'string' || raw === '') return '';
     let html = raw
         .replace(/^\s*<\?xml[^?]*\?>\s*/i, '')
-        // Strip blocked container tags + contents
-        .replace(/<\s*(script|iframe|frame|frameset|object|embed|applet)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+        // Strip blocked container tags + contents (including noscript/template to block mXSS)
+        .replace(/<\s*(script|noscript|template|iframe|frame|frameset|object|embed|applet)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
         // Strip self-closing or unclosed blocked tags
-        .replace(/<\s*(script|iframe|frame|frameset|object|embed|applet|base)\b[^>]*\/?>/gi, '')
+        .replace(/<\s*(script|noscript|template|iframe|frame|frameset|object|embed|applet|base)\b[^>]*\/?>/gi, '')
         // Strip form opening/closing tags while keeping inner readable text
         .replace(/<\s*\/?\s*form\b[^>]*>/gi, '')
-        // Strip meta refresh redirects
-        .replace(/<\s*meta\b[^>]*http-equiv\s*=\s*["']?\s*refresh\b[^>]*>/gi, '')
-        // Strip inline event handlers (onclick=..., onerror=..., onload=...)
-        .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-        // Strip dangerous URL protocols in attributes
-        .replace(/\b(href|src|xlink:href|action|formaction|poster)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (match, attr, dq, sq) => {
-            const val = dq !== undefined ? dq : (sq !== undefined ? sq : '');
+        // Strip meta refresh and set-cookie directives
+        .replace(/<\s*meta\b[^>]*http-equiv\s*=\s*["']?\s*(?:refresh|set-cookie)\b[^>]*>/gi, '')
+        // Strip inline event handlers (including slash-separated <img/onerror=...>)
+        .replace(/([\s/])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
+        // Strip dangerous URL protocols in quoted or unquoted attributes
+        .replace(/\b(href|src|xlink:href|action|formaction|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, attr, dq, sq, uq) => {
+            const val = dq !== undefined ? dq : (sq !== undefined ? sq : (uq !== undefined ? uq : ''));
             return isDangerousUrl(val) ? '' : match;
         });
 
@@ -73,7 +93,7 @@ export function sanitizeChapterHtml(raw) {
 
     const cleanedXhtml = raw
         .replace(/^\s*<\?xml[^?]*\?>\s*/i, '')
-        .replace(/<((?:a|div|span|p|section|article|aside|header|footer|nav|main|blockquote|pre|code|em|strong|i|b|u|s|sup|sub|small|li|ul|ol|dl|dt|dd|table|thead|tbody|tr|th|td|figure|figcaption|h[1-6]|title|style)\b[^>]*?)\s*\/>/gi, (_, open) => {
+        .replace(/<((?:a|div|span|p|section|article|aside|header|footer|nav|main|blockquote|pre|code|em|strong|i|b|u|s|sup|sub|small|li|ul|ol|dl|dt|dd|table|thead|tbody|tr|th|td|figure|figcaption|h[1-6]|title|style)\b(?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/>/gi, (_, open) => {
             const tag = open.match(/^([a-z0-9]+)/i)[1];
             return `<${open}></${tag}>`;
         });

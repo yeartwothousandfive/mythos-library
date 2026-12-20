@@ -421,9 +421,9 @@ summary:focus-visible {
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    background: rgba(16, 36, 31, 0.9);
-    border: 1px solid var(--success-border);
-    color: var(--success-text);
+    background: rgba(16, 36, 31, 0.92);
+    border: 1px solid rgba(126, 228, 178, 0.45);
+    color: #8ee8ba;
 }
 
 .offline-pinned-row {

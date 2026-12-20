@@ -493,6 +493,170 @@ final class BookRepository
     }
 
     /**
+     * Batch-loads full book details for a list of book IDs in a constant number of queries
+     * (eliminates 6N N+1 queries during Mobile API /api/v1/sync).
+     *
+     * @param list<int> $ids
+     * @return array<int, array<string, mixed>> Keyed by book ID
+     */
+    public function findBooksByIds(array $ids): array
+    {
+        $cleanIds = [];
+        foreach ($ids as $id) {
+            $intId = (int) $id;
+            if ($intId > 0) {
+                $cleanIds[$intId] = $intId;
+            }
+        }
+        $idList = array_values($cleanIds);
+        if ($idList === []) {
+            return [];
+        }
+
+        $result = [];
+        foreach (array_chunk($idList, 500) as $chunk) {
+            $ph = implode(',', array_fill(0, count($chunk), '?'));
+
+            $stmt = $this->pdo->prepare(
+                "SELECT b.*, s.name AS series_name
+                 FROM `books` b
+                 LEFT JOIN `series` s ON s.id = b.series_id
+                 WHERE b.id IN ({$ph})"
+            );
+            $stmt->execute($chunk);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $book) {
+                $bid = (int) $book['id'];
+                $book['id'] = $bid;
+                $book['series_id'] = $book['series_id'] !== null ? (int) $book['series_id'] : null;
+                $book['is_favorite'] = (int) $book['is_favorite'] === 1;
+                $book['personal_rating'] = $book['personal_rating'] !== null ? (int) $book['personal_rating'] : null;
+                $book['series_volume'] = $book['series_volume'] !== null ? (float) $book['series_volume'] : null;
+                $book['authors'] = [];
+                $book['author_items'] = [];
+                $book['translators'] = [];
+                $book['translator_items'] = [];
+                $book['genres'] = [];
+                $book['genre_items'] = [];
+                $book['tags'] = [];
+                $book['tag_items'] = [];
+                $book['collections'] = [];
+                $book['files'] = [];
+                $book['total_size_bytes'] = 0;
+                $result[$bid] = $book;
+            }
+
+            $authorStmt = $this->pdo->prepare(
+                "SELECT ba.book_id, a.id, a.name, ba.role
+                 FROM `book_authors` ba
+                 INNER JOIN `authors` a ON a.id = ba.author_id
+                 WHERE ba.book_id IN ({$ph})
+                 ORDER BY ba.book_id ASC, ba.sort_order ASC, a.name ASC"
+            );
+            $authorStmt->execute($chunk);
+            foreach ($authorStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $bid = (int) $row['book_id'];
+                if (!isset($result[$bid])) {
+                    continue;
+                }
+                $item = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
+                if ($row['role'] === 'translator') {
+                    $result[$bid]['translators'][] = $item['name'];
+                    $result[$bid]['translator_items'][] = $item;
+                } else {
+                    $result[$bid]['authors'][] = $item['name'];
+                    $result[$bid]['author_items'][] = $item;
+                }
+            }
+
+            $genreStmt = $this->pdo->prepare(
+                "SELECT bg.book_id, g.id, g.name
+                 FROM `book_genres` bg
+                 INNER JOIN `genres` g ON g.id = bg.genre_id
+                 WHERE bg.book_id IN ({$ph})
+                 ORDER BY bg.book_id ASC, g.name ASC"
+            );
+            $genreStmt->execute($chunk);
+            foreach ($genreStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $bid = (int) $row['book_id'];
+                if (!isset($result[$bid])) {
+                    continue;
+                }
+                $result[$bid]['genres'][] = (string) $row['name'];
+                $result[$bid]['genre_items'][] = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
+            }
+
+            $tagStmt = $this->pdo->prepare(
+                "SELECT bt.book_id, t.id, t.name
+                 FROM `book_tags` bt
+                 INNER JOIN `tags` t ON t.id = bt.tag_id
+                 WHERE bt.book_id IN ({$ph})
+                 ORDER BY bt.book_id ASC, t.name ASC"
+            );
+            $tagStmt->execute($chunk);
+            foreach ($tagStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $bid = (int) $row['book_id'];
+                if (!isset($result[$bid])) {
+                    continue;
+                }
+                $result[$bid]['tags'][] = (string) $row['name'];
+                $result[$bid]['tag_items'][] = ['id' => (int) $row['id'], 'name' => (string) $row['name']];
+            }
+
+            try {
+                $colStmt = $this->pdo->prepare(
+                    "SELECT cb.book_id, c.id, c.name
+                     FROM `collection_books` cb
+                     INNER JOIN `collections` c ON c.id = cb.collection_id
+                     WHERE cb.book_id IN ({$ph})
+                     ORDER BY cb.book_id ASC, c.name ASC"
+                );
+                $colStmt->execute($chunk);
+                foreach ($colStmt->fetchAll(PDO::FETCH_ASSOC) as $cRow) {
+                    $bid = (int) $cRow['book_id'];
+                    if (!isset($result[$bid])) {
+                        continue;
+                    }
+                    $result[$bid]['collections'][] = ['id' => (int) $cRow['id'], 'name' => (string) $cRow['name']];
+                }
+            } catch (Throwable) {
+                // Tolerate pre-collection SQLite fixtures gracefully
+            }
+
+            $fileStmt = $this->pdo->prepare(
+                "SELECT *
+                 FROM `book_files`
+                 WHERE book_id IN ({$ph})
+                 ORDER BY book_id ASC, is_primary DESC, id ASC"
+            );
+            $fileStmt->execute($chunk);
+            foreach ($fileStmt->fetchAll(PDO::FETCH_ASSOC) as $f) {
+                $bid = (int) $f['book_id'];
+                if (!isset($result[$bid])) {
+                    continue;
+                }
+                $f['id'] = (int) $f['id'];
+                $f['book_id'] = $bid;
+                $f['file_size_bytes'] = (int) $f['file_size_bytes'];
+                $f['is_primary'] = (int) $f['is_primary'] === 1;
+                $result[$bid]['files'][] = $f;
+                $result[$bid]['total_size_bytes'] += $f['file_size_bytes'];
+            }
+        }
+
+        return $result;
+    }
+
+    public function hasFileWithStorageKey(string $storageKey): bool
+    {
+        if ($storageKey === '') {
+            return false;
+        }
+        $stmt = $this->pdo->prepare('SELECT 1 FROM `book_files` WHERE storage_key = :key LIMIT 1');
+        $stmt->execute([':key' => $storageKey]);
+        return $stmt->fetchColumn() !== false;
+    }
+
+    /**
      * Creates a new book along with its primary file, optional series, authors, and genres.
      *
      * @param array<string, mixed> $bookData
@@ -868,6 +1032,8 @@ final class BookRepository
                 ->execute([':book_id' => $bookId]);
             $this->pdo->prepare('UPDATE `book_files` SET is_primary = 1 WHERE id = :id AND book_id = :book_id')
                 ->execute([':id' => $fileId, ':book_id' => $bookId]);
+            $this->pdo->prepare('UPDATE `books` SET updated_at = :now WHERE id = :book_id')
+                ->execute([':now' => gmdate('Y-m-d H:i:s'), ':book_id' => $bookId]);
             $this->pdo->commit();
             return true;
         } catch (Throwable $e) {
@@ -919,6 +1085,9 @@ final class BookRepository
                         ->execute([':id' => (int) $nextId]);
                 }
             }
+
+            $this->pdo->prepare('UPDATE `books` SET updated_at = :now WHERE id = :book_id')
+                ->execute([':now' => gmdate('Y-m-d H:i:s'), ':book_id' => $bookId]);
 
             $this->pdo->commit();
             return $file;

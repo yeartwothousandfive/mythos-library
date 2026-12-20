@@ -86,8 +86,11 @@ export function openSheet(root) {
     root.hidden = false;
     requestAnimationFrame(() => {
         root.classList.add('is-open');
-        const first = getSheetFocusables(root)[0];
-        first?.focus({ preventScroll: true });
+        // Preserve focus if the caller already focused an input inside the sheet
+        if (!root.contains(document.activeElement)) {
+            const first = getSheetFocusables(root)[0];
+            first?.focus({ preventScroll: true });
+        }
     });
     showChrome(true);
 }

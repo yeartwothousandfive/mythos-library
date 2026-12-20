@@ -164,11 +164,19 @@ final class Migrator
 
         // Serialize concurrent container startups during rolling deploys on MySQL/TiDB
         if ($driver === 'mysql') {
+            $lockResult = null;
             try {
                 $lockStmt = $pdo->query("SELECT GET_LOCK('mythos_schema_migrate', 30)");
-                $lockAcquired = $lockStmt !== false && (int) $lockStmt->fetchColumn() === 1;
+                $lockResult = $lockStmt !== false ? $lockStmt->fetchColumn() : null;
             } catch (Throwable) {
                 // Continue gracefully if a proxy restricts GET_LOCK
+                $lockResult = null;
+            }
+            if ($lockResult !== null && $lockResult !== false) {
+                if ((int) $lockResult === 0) {
+                    throw new RuntimeException('Timed out waiting for schema migration lock (another instance is migrating).');
+                }
+                $lockAcquired = (int) $lockResult === 1;
             }
         }
 

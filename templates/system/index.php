@@ -550,7 +550,12 @@ $serverUrlDisplay = is_string($mobileServerUrl ?? null) ? $mobileServerUrl : '';
             </p>
         </div>
         <?php if ($mobileTokenRows !== []): ?>
-            <form method="post" action="/system/mobile-tokens/revoke-all" class="inline-form">
+            <form method="post"
+                  action="/system/mobile-tokens/revoke-all"
+                  class="inline-form"
+                  data-confirm-title="Disconnect All Mobile Devices?"
+                  data-confirm-message="This will immediately sign out every connected mobile device until you unlock them again with your 6-digit PIN."
+                  data-confirm-accept="Disconnect All">
                 <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                 <button type="submit" class="btn btn-danger btn-sm">
                     <span>Disconnect All Devices</span>
@@ -605,7 +610,12 @@ $serverUrlDisplay = is_string($mobileServerUrl ?? null) ? $mobileServerUrl : '';
                             <td><time datetime="<?= $e($tokLast) ?>" data-utc="<?= $e($tokLast) ?>"><?= $e($tokLast) ?> UTC</time></td>
                             <td><time datetime="<?= $e($tokExp) ?>" data-utc="<?= $e($tokExp) ?>"><?= $e($tokExp) ?> UTC</time></td>
                             <td>
-                                <form method="post" action="/system/mobile-tokens/<?= $e((string) $tokId) ?>/revoke" class="inline-form">
+                                <form method="post"
+                                      action="/system/mobile-tokens/<?= $e((string) $tokId) ?>/revoke"
+                                      class="inline-form"
+                                      data-confirm-title="Revoke Device Access?"
+                                      data-confirm-message="This will immediately sign out <?= $e((string) ($tok['device_name'] ?? 'this device')) ?> until you unlock it again with your 6-digit PIN."
+                                      data-confirm-accept="Revoke">
                                     <input type="hidden" name="_csrf" value="<?= $e($csrfToken ?? '') ?>">
                                     <button type="submit" class="btn btn-outline btn-sm">Revoke</button>
                                 </form>

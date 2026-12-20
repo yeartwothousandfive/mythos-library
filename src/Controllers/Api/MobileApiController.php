@@ -185,20 +185,26 @@ final class MobileApiController extends BaseController
      */
     public function sync(Request $request): Response
     {
+        if (($limited = $this->enforceRateLimit($request, 'mobile_sync', 60, 60)) !== null) {
+            return $limited;
+        }
+
         $sinceRaw = trim((string) ($request->query('since') ?? ''));
         $sinceTs = self::parseUtcTimestamp($sinceRaw);
         $fullSync = $sinceTs === null;
         $serverTimeUtc = gmdate('Y-m-d\TH:i:s\Z');
 
+        // Batch-load book summaries and all reading progress in 2 queries (eliminating N per-book progress queries)
         $allBooks = $this->books->listBooks('date_added_desc');
+        $allProgressByBook = $this->reading->progressForBooks(null);
         $existingBookIds = [];
-        $syncedBooks = [];
+        $changedBookIds = [];
 
         foreach ($allBooks as $summary) {
             $bookId = (int) $summary['id'];
             $existingBookIds[] = $bookId;
 
-            $progressMap = $this->reading->progressForBook($bookId);
+            $progressMap = $allProgressByBook[$bookId] ?? [];
             $latestTouchTs = self::parseUtcTimestamp((string) ($summary['updated_at'] ?? '')) ?? 0;
             foreach ($progressMap as $p) {
                 $pTs = self::parseUtcTimestamp((string) ($p['updated_at'] ?? '')) ?? 0;
@@ -207,13 +213,17 @@ final class MobileApiController extends BaseController
                 }
             }
 
-            if (!$fullSync && $latestTouchTs < $sinceTs) {
-                continue;
+            if ($fullSync || $latestTouchTs >= $sinceTs) {
+                $changedBookIds[] = $bookId;
             }
+        }
 
-            $detail = $this->books->findBookById($bookId);
-            if ($detail !== null) {
-                $syncedBooks[] = $this->formatBookDetail($detail, $progressMap);
+        // Batch-load full book details in 6 fixed queries instead of 6N queries
+        $bookDetailsMap = $changedBookIds !== [] ? $this->books->findBooksByIds($changedBookIds) : [];
+        $syncedBooks = [];
+        foreach ($changedBookIds as $bookId) {
+            if (isset($bookDetailsMap[$bookId])) {
+                $syncedBooks[] = $this->formatBookDetail($bookDetailsMap[$bookId], $allProgressByBook[$bookId] ?? []);
             }
         }
 
@@ -221,12 +231,26 @@ final class MobileApiController extends BaseController
         $bookmarks = [];
         $highlights = [];
         $notes = [];
+        $existingBookmarkIds = [];
+        $existingHighlightIds = [];
+        $existingNoteIds = [];
         foreach ($allAnnotations as $item) {
+            $type = (string) ($item['type'] ?? '');
+            $itemId = (int) ($item['id'] ?? 0);
+            if ($itemId > 0) {
+                if ($type === 'bookmark') {
+                    $existingBookmarkIds[] = $itemId;
+                } elseif ($type === 'highlight') {
+                    $existingHighlightIds[] = $itemId;
+                } elseif ($type === 'note') {
+                    $existingNoteIds[] = $itemId;
+                }
+            }
+
             $itemTs = self::parseUtcTimestamp((string) ($item['updated_at'] ?? $item['created_at'] ?? '')) ?? 0;
             if (!$fullSync && $itemTs < $sinceTs) {
                 continue;
             }
-            $type = (string) ($item['type'] ?? '');
             if ($type === 'bookmark') {
                 $bookmarks[] = $item;
             } elseif ($type === 'highlight') {
@@ -241,6 +265,11 @@ final class MobileApiController extends BaseController
             'full_sync' => $fullSync,
             'server_time_utc' => $serverTimeUtc,
             'existing_book_ids' => $existingBookIds,
+            'existing_annotation_ids' => [
+                'bookmarks' => $existingBookmarkIds,
+                'highlights' => $existingHighlightIds,
+                'notes' => $existingNoteIds,
+            ],
             'books' => $syncedBooks,
             'annotations' => [
                 'bookmarks' => $bookmarks,
@@ -265,8 +294,12 @@ final class MobileApiController extends BaseController
      */
     public function listBooks(Request $request): Response
     {
+        if (($limited = $this->enforceRateLimit($request, 'mobile_read', 300, 60)) !== null) {
+            return $limited;
+        }
+
         $filters = [];
-        $q = trim((string) ($request->query('q') ?? ''));
+        $q = mb_substr(trim((string) ($request->query('q') ?? '')), 0, 200, 'UTF-8');
         if ($q !== '') {
             $filters['q'] = $q;
         }
@@ -281,8 +314,20 @@ final class MobileApiController extends BaseController
         if (in_array(strtolower((string) ($request->query('favorite') ?? '')), ['1', 'true', 'yes'], true)) {
             $filters['favorite'] = true;
         }
-        foreach (['collection' => 'collection_id', 'series' => 'series_id', 'author' => 'author_id', 'genre' => 'genre_id', 'tag' => 'tag_id'] as $qKey => $fKey) {
-            $val = $this->parseId($request->query($qKey));
+        $ratingRaw = $request->query('rating');
+        if (is_numeric($ratingRaw)) {
+            $r = (int) $ratingRaw;
+            if ($r >= 1 && $r <= 5) {
+                $filters['rating'] = $r;
+            }
+        }
+        $lang = trim((string) ($request->query('language') ?? ''));
+        if ($lang !== '') {
+            $filters['language'] = mb_substr($lang, 0, 32, 'UTF-8');
+        }
+        // Filter keys must match BookRepository::buildFilterWhere() ('collection', 'series', 'author', 'genre', 'tag')
+        foreach (['collection', 'series', 'author', 'genre', 'tag'] as $fKey) {
+            $val = $this->parseId($request->query($fKey));
             if ($val !== null) {
                 $filters[$fKey] = $val;
             }
@@ -296,7 +341,8 @@ final class MobileApiController extends BaseController
         $offset = ($page - 1) * $perPage;
 
         $rows = $this->books->queryBooks($filters, $sort, $perPage, $offset);
-        $percentMap = $this->reading->latestPercentByBook();
+        $pageBookIds = array_map(static fn (array $r): int => (int) $r['id'], $rows);
+        $percentMap = $this->reading->latestPercentByBook($pageBookIds);
 
         $items = [];
         foreach ($rows as $row) {
@@ -392,9 +438,15 @@ final class MobileApiController extends BaseController
             }
         }
 
-        $status = array_key_exists('reading_status', $body)
-            ? FileValidator::normalizeReadingStatus((string) $body['reading_status'])
-            : (string) $existing['reading_status'];
+        if (array_key_exists('reading_status', $body)) {
+            $candidateStatus = trim((string) $body['reading_status']);
+            if (!in_array($candidateStatus, FileValidator::READING_STATUSES, true)) {
+                return Response::json(['error' => 'Invalid reading_status value.'], 422);
+            }
+            $status = $candidateStatus;
+        } else {
+            $status = (string) $existing['reading_status'];
+        }
 
         $extractNames = static function (mixed $list): array {
             if (!is_array($list)) {
@@ -431,7 +483,11 @@ final class MobileApiController extends BaseController
             'tags' => array_key_exists('tags', $body) ? self::normalizeStringList($body['tags']) : $existingTags,
             'reading_status' => $status,
             'personal_rating' => $rating,
-            'is_favorite' => array_key_exists('is_favorite', $body) ? (bool) $body['is_favorite'] : (bool) $existing['is_favorite'],
+            'is_favorite' => array_key_exists('is_favorite', $body)
+                ? (is_bool($body['is_favorite'])
+                    ? $body['is_favorite']
+                    : (filter_var($body['is_favorite'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false))
+                : (bool) $existing['is_favorite'],
         ];
 
         $collectionIds = null;
@@ -460,6 +516,10 @@ final class MobileApiController extends BaseController
      */
     public function deleteBook(Request $request, array $params): Response
     {
+        if (($limited = $this->enforceRateLimit($request, 'mobile_write', 240, 60)) !== null) {
+            return $limited;
+        }
+
         $bookId = $this->parseId($params['id'] ?? null);
         if ($bookId === null) {
             return Response::json(['error' => 'Book not found.'], 404);
@@ -470,15 +530,16 @@ final class MobileApiController extends BaseController
             return Response::json(['error' => 'Book not found.'], 404);
         }
 
-        $keys = $deleted['storage_keys'] ?? [];
-        if (is_array($keys)) {
-            foreach ($keys as $key) {
-                if (is_string($key) && $key !== '') {
-                    try {
-                        $this->storage->deleteObject($key);
-                    } catch (Throwable) {
-                        // Non-fatal orphan can be pruned via /system
-                    }
+        $keys = is_array($deleted['file_keys'] ?? null) ? $deleted['file_keys'] : [];
+        if (!empty($deleted['cover_storage_key']) && is_string($deleted['cover_storage_key'])) {
+            $keys[] = $deleted['cover_storage_key'];
+        }
+        foreach ($keys as $key) {
+            if (is_string($key) && $key !== '') {
+                try {
+                    $this->storage->deleteObject($key);
+                } catch (Throwable) {
+                    // Non-fatal orphan can be pruned via /system
                 }
             }
         }
@@ -552,12 +613,18 @@ final class MobileApiController extends BaseController
         }
 
         $body = $request->jsonBody();
+        // Accept Android's primary 'rating' key (and 'personal_rating' as alias); reject missing/malformed payloads
+        $hasKey = array_key_exists('rating', $body) || array_key_exists('personal_rating', $body);
+        if (!$hasKey) {
+            return Response::json(['error' => 'Missing rating field.'], 422);
+        }
+        $rawRating = array_key_exists('rating', $body) ? $body['rating'] : $body['personal_rating'];
         $rating = null;
-        if (isset($body['rating']) && $body['rating'] !== '' && $body['rating'] !== null) {
-            if (!is_numeric($body['rating'])) {
+        if ($rawRating !== '' && $rawRating !== null) {
+            if (!is_numeric($rawRating)) {
                 return Response::json(['error' => 'Invalid rating value.'], 422);
             }
-            $r = (int) $body['rating'];
+            $r = (int) $rawRating;
             if ($r < 1 || $r > 5) {
                 return Response::json(['error' => 'Rating must be between 1 and 5.'], 422);
             }
@@ -1205,7 +1272,7 @@ final class MobileApiController extends BaseController
             ? (float) $body['progress_end']
             : null;
 
-        $ok = $this->stats->updateSession($sessionId, $bookId, $duration, $progressEnd);
+        $ok = $this->stats->updateSession($bookId, $sessionId, $duration, $progressEnd);
         if (!$ok) {
             return Response::json(['error' => 'Session not found.'], 404);
         }
@@ -1218,6 +1285,10 @@ final class MobileApiController extends BaseController
      */
     public function stats(Request $request): Response
     {
+        if (($limited = $this->enforceRateLimit($request, 'mobile_stats', 60, 60)) !== null) {
+            return $limited;
+        }
+
         return Response::json([
             'ok' => true,
             'stats' => $this->stats->overview(),
@@ -1325,7 +1396,11 @@ final class MobileApiController extends BaseController
      */
     public function quickSearch(Request $request): Response
     {
-        $q = trim((string) ($request->query('q') ?? ''));
+        if (($limited = $this->enforceRateLimit($request, 'mobile_search', 120, 60)) !== null) {
+            return $limited;
+        }
+
+        $q = mb_substr(trim((string) ($request->query('q') ?? '')), 0, 200, 'UTF-8');
         $limit = max(1, min(20, (int) ($request->query('limit') ?? '10')));
         return Response::json([
             'ok' => true,
@@ -1338,6 +1413,23 @@ final class MobileApiController extends BaseController
     // =========================================================================
     // Internal Helpers
     // =========================================================================
+
+    private function enforceRateLimit(Request $request, string $scope, int $maxHits, int $windowSeconds): ?Response
+    {
+        if ($this->rateLimiter === null) {
+            return null;
+        }
+        $identifier = (string) ($this->mobileAuth->currentTokenId() ?? $request->clientIp());
+        $rl = $this->rateLimiter->consumeBucket($scope, $identifier, $maxHits, $windowSeconds);
+        if (!$rl['allowed']) {
+            return Response::json([
+                'ok' => false,
+                'error' => 'Too many requests. Please wait a moment and retry.',
+                'retry_after' => $rl['retry_after'],
+            ], 429)->withHeader('Retry-After', (string) $rl['retry_after']);
+        }
+        return null;
+    }
 
     /**
      * @param array<string, mixed> $book
@@ -1397,8 +1489,11 @@ final class MobileApiController extends BaseController
             $candidate = (int) $body['file_id'];
             foreach ($book['files'] ?? [] as $f) {
                 if ((int) $f['id'] === $candidate) {
-                    $fileId = $candidate;
-                    $format ??= (string) $f['format'];
+                    $fileFormat = (string) $f['format'];
+                    if ($format === null || $format === $fileFormat) {
+                        $fileId = $candidate;
+                        $format = $fileFormat;
+                    }
                     break;
                 }
             }
@@ -1429,6 +1524,9 @@ final class MobileApiController extends BaseController
         }
         $out = [];
         foreach ($value as $item) {
+            if (count($out) >= 50) {
+                break;
+            }
             if (is_string($item)) {
                 $clean = trim($item);
                 if ($clean !== '') {

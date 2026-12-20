@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 use Mythos\Config\Config;
 use Mythos\Core\Auth;
+use Mythos\Core\BotGuard;
 use Mythos\Core\Csrf;
+use Mythos\Core\Logger;
 use Mythos\Core\Migrator;
+use Mythos\Core\Request;
 use Mythos\Core\Response;
 use Mythos\Core\View;
 use Mythos\Services\BookExtractor;
@@ -34,6 +37,32 @@ return static function (array &$state): void {
     assertTrue(Auth::sanitizeNextPath('https://evil.com') === '/library', 'Blocks external HTTPS redirect');
     assertTrue(Auth::sanitizeNextPath('/lock') === '/library', 'Blocks redirect back to /lock');
     assertTrue(Auth::sanitizeNextPath("/library\r\nX-Injected: 1") === '/library', 'Blocks header injection newlines');
+    assertTrue(Auth::sanitizeNextPath("/\t/evil.com") === '/library', 'Blocks ASCII tab protocol-relative open redirect');
+    assertTrue(Auth::sanitizeNextPath("/foo\\bar") === '/library', 'Blocks backslash open-redirect obfuscation');
+
+    // Audit hardening: BotGuard, IPv4-mapped IPv6 proxy matching, Logger scrubbing & Config::fromArray isolation
+    assertTrue(BotGuard::inspect(new Request('GET', '/health/ready')) === null, 'BotGuard exempts /health/ready');
+    assertTrue(
+        BotGuard::inspect(new Request('GET', '/api/v1/sync', [], [], ['user-agent' => 'MythosAndroid/1.0.0 (Android 35; Pixel 8)'])) === null,
+        'BotGuard allows MythosAndroid companion app User-Agent'
+    );
+    assertTrue(
+        BotGuard::inspect(new Request('GET', '/wp-login%2ephp', [], [], ['user-agent' => 'Mozilla/5.0'])) === 'probe_path',
+        'BotGuard blocks percent-encoded scanner probe paths'
+    );
+    assertTrue(
+        Request::isTrustedProxy('::ffff:10.0.0.5', ['10.0.0.0/8']) === true,
+        'Request::isTrustedProxy() unwraps IPv4-mapped IPv6 addresses'
+    );
+    $scrubSample = Logger::scrub('GET /x?X-Amz-Signature=deadbeef123456&X-Amz-Credential=abc%2F2026 Cookie: __Host-mythos_session=sess1234567890');
+    assertTrue(
+        !str_contains($scrubSample, 'deadbeef123456') && !str_contains($scrubSample, 'sess1234567890'),
+        'Logger::scrub() redacts SigV4 signatures and session cookie tokens'
+    );
+    putenv('MYTHOS_TEST_ISOLATION=from_env');
+    $isoCfg = Config::fromArray($rootDir, ['MYTHOS_TEST_ISOLATION' => 'from_array']);
+    assertTrue($isoCfg->get('MYTHOS_TEST_ISOLATION') === 'from_array', 'Config::fromArray() ignores ambient OS getenv() overrides');
+    putenv('MYTHOS_TEST_ISOLATION');
 
     // 2. Test CSRF token generation & validation
     echo "\n2. Csrf token lifecycle\n";

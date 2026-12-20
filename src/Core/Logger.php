@@ -69,11 +69,14 @@ final class Logger
                 $clean = str_replace($secret, '[REDACTED]', $clean);
             }
         }
-        // Scrub Telegram bot URL patterns and Bearer tokens even if not pre-registered
+        // Scrub Telegram bot URL patterns, Bearer/mobile tokens, SigV4 signatures, and session cookies
         $clean = preg_replace('/bot\d{5,}:[A-Za-z0-9_-]{20,}/', 'bot[REDACTED]', $clean) ?? $clean;
         $clean = preg_replace('/bot\d{5,}%3A[A-Za-z0-9_%-]{20,}/i', 'bot[REDACTED]', $clean) ?? $clean;
         $clean = preg_replace('/\bBearer\s+[A-Za-z0-9._~+\/-]{16,}=*/i', 'Bearer [REDACTED]', $clean) ?? $clean;
         $clean = preg_replace('/\bmythos_m1_[a-f0-9]{16,}\b/i', 'mythos_m1_[REDACTED]', $clean) ?? $clean;
+        $clean = preg_replace('/(X-Amz-Signature=)[^&\s"\']+/i', '$1[REDACTED]', $clean) ?? $clean;
+        $clean = preg_replace('/(X-Amz-Credential=)[^&\s"\']+/i', '$1[REDACTED]', $clean) ?? $clean;
+        $clean = preg_replace('/((?:__Host-)?mythos_session=)[^;\s"\']+/i', '$1[REDACTED]', $clean) ?? $clean;
         return $clean;
     }
 
@@ -103,7 +106,8 @@ final class Logger
                 } elseif (is_int($val) || is_float($val) || is_bool($val) || $val === null) {
                     $safeContext[$key] = $val;
                 } else {
-                    $encoded = json_encode($val, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+                    $scrubbedVal = self::scrubRecursive($val);
+                    $encoded = json_encode($scrubbedVal, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                     $safeContext[$key] = $encoded !== false ? self::scrub($encoded) : '[unserializable]';
                 }
             }
@@ -114,6 +118,25 @@ final class Logger
         if ($json !== false) {
             error_log('[Mythos] ' . $json);
         }
+    }
+
+    /**
+     * @param mixed $value
+     * @return mixed
+     */
+    private static function scrubRecursive(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return self::scrub($value);
+        }
+        if (is_array($value)) {
+            $out = [];
+            foreach ($value as $k => $v) {
+                $out[$k] = self::scrubRecursive($v);
+            }
+            return $out;
+        }
+        return $value;
     }
 
     /**

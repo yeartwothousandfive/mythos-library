@@ -329,4 +329,26 @@ return static function (array &$state): void {
         'confirm_pin' => '000000',
     ]), $auth, $view);
     assertTrue($eraseBadRes->status() === 302 && $repo->countBooks() > 0, 'POST /system/library/erase rejects wrong PIN without deleting library');
+    $limiter->reset();
+
+    // Atomic PIN attempt reservation closes concurrent brute-force TOCTOU window
+    $res1 = $limiter->reserveAttempt('198.51.100.20', $baseNow);
+    $res2 = $limiter->reserveAttempt('198.51.100.20', $baseNow);
+    $res3 = $limiter->reserveAttempt('198.51.100.20', $baseNow);
+    $res4 = $limiter->reserveAttempt('198.51.100.20', $baseNow);
+    $res5 = $limiter->reserveAttempt('198.51.100.20', $baseNow);
+    $res6 = $limiter->reserveAttempt('198.51.100.20', $baseNow);
+    assertTrue(
+        $res1['allowed'] && $res5['allowed'] && $res5['locked_seconds'] === 300 && !$res6['allowed'] && $res6['locked_seconds'] === 300,
+        'RateLimiter::reserveAttempt() atomically trips 5-minute lockout on 5th reservation and blocks 6th'
+    );
+    $limiter->reset();
+
+    // ReadingRepository::updatePreferences() atomic upsert handles repeated writes cleanly
+    $prefA = $readingRepo->updatePreferences(['theme' => 'sepia', 'fontSize' => 115]);
+    $prefB = $readingRepo->updatePreferences(['theme' => 'light']);
+    assertTrue(
+        $prefA['theme'] === 'sepia' && $prefB['theme'] === 'light' && $prefB['fontSize'] === 115,
+        'ReadingRepository::updatePreferences() atomically upserts and merges partial preferences'
+    );
 };

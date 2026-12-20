@@ -508,8 +508,9 @@
             if (metadataAbortCtrl) {
                 metadataAbortCtrl.abort();
             }
-            metadataAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const signal = metadataAbortCtrl ? metadataAbortCtrl.signal : undefined;
+            const currentCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            metadataAbortCtrl = currentCtrl;
+            const signal = currentCtrl ? currentCtrl.signal : undefined;
 
             if (searchBtn) searchBtn.disabled = true;
             setLookupStatus('Searching Open Library & Google Books…');
@@ -620,9 +621,12 @@
                     resultsEl.hidden = false;
                 }
             } catch (err) {
+                if (err && err.name === 'AbortError') return;
                 setLookupStatus(err instanceof Error ? err.message : 'Lookup failed.', true);
             } finally {
-                if (searchBtn) searchBtn.disabled = false;
+                if (searchBtn && metadataAbortCtrl === currentCtrl) {
+                    searchBtn.disabled = false;
+                }
             }
         }
 

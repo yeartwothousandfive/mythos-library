@@ -106,8 +106,12 @@ return static function (array &$state): void {
         'Selects rightmost public IP from X-Forwarded-For (resists spoofed leftmost IP)'
     );
     assertTrue(
-        Request::extractClientIp('10.0.0.1', ['cf-connecting-ip' => '203.0.113.9', 'x-forwarded-for' => '1.2.3.4']) === '203.0.113.9',
-        'Prefers CF-Connecting-IP edge header when present'
+        Request::extractClientIp('10.0.0.1', ['cf-connecting-ip' => '203.0.113.9', 'x-forwarded-for' => '1.2.3.4'], null, true) === '203.0.113.9',
+        'Prefers CF-Connecting-IP edge header when trustCloudflare=true'
+    );
+    assertTrue(
+        Request::extractClientIp('10.0.0.1', ['cf-connecting-ip' => '203.0.113.9', 'x-forwarded-for' => '1.2.3.4']) === '1.2.3.4',
+        'Ignores CF-Connecting-IP by default when trustCloudflare is omitted'
     );
 
     $weakCfg = Config::fromArray($rootDir, [

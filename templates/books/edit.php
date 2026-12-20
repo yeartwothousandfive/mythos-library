@@ -314,7 +314,7 @@ $volStr = $book['series_volume'] !== null
                     <span class="placeholder-spine" aria-hidden="true"></span>
                     <span class="placeholder-title"><?= $e((string) $book['title']) ?></span>
                 </div>
-                <img src="" alt="New cover preview" id="cover-preview-img" class="book-detail-cover-img" hidden>
+                <img alt="New cover preview" id="cover-preview-img" class="book-detail-cover-img" hidden>
             <?php endif; ?>
         </div>
 

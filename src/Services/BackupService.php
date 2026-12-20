@@ -263,6 +263,7 @@ final class BackupService
         }
 
         $decoded = json_decode($payload, true);
+        unset($payload, $rawBytes);
         if (!is_array($decoded)) {
             throw new RuntimeException('Invalid JSON backup file: ' . json_last_error_msg());
         }
@@ -526,11 +527,19 @@ final class BackupService
         $lockAcquired = false;
 
         if ($driver === 'mysql') {
+            $lockResult = null;
             try {
                 $lk = $pdo->query("SELECT GET_LOCK('mythos_db_restore', 15)");
-                $lockAcquired = $lk !== false && (int) $lk->fetchColumn() === 1;
+                $lockResult = $lk !== false ? $lk->fetchColumn() : null;
             } catch (Throwable) {
                 // Proceed if proxy disallows GET_LOCK
+                $lockResult = null;
+            }
+            if ($lockResult !== null && $lockResult !== false) {
+                if ((int) $lockResult === 0) {
+                    throw new RuntimeException('Another database restore is currently in progress. Please wait and retry.');
+                }
+                $lockAcquired = (int) $lockResult === 1;
             }
         }
 
@@ -545,6 +554,12 @@ final class BackupService
                     continue;
                 }
                 $pdo->exec("DELETE FROM `{$table}`");
+            }
+            // Also clear stale in-flight upload tickets referencing old book_ids
+            try {
+                $pdo->exec('DELETE FROM `pending_uploads`');
+            } catch (Throwable) {
+                // Ignore if migration 006 not applied
             }
 
             // Re-insert rows in parent-before-child order using batched multi-row inserts (fast over TiDB WAN)
@@ -874,6 +889,16 @@ final class BackupService
                     $storageKeys[$k] = true;
                 }
             }
+            try {
+                $puStmt = $pdo->query('SELECT `storage_key` FROM `pending_uploads`');
+                foreach (($puStmt !== false ? $puStmt->fetchAll(PDO::FETCH_COLUMN) : []) as $k) {
+                    if (is_string($k) && $k !== '') {
+                        $storageKeys[$k] = true;
+                    }
+                }
+            } catch (Throwable) {
+                // Ignore if migration 006 not applied
+            }
         } catch (Throwable) {
         }
 
@@ -888,6 +913,17 @@ final class BackupService
                 $count = $pdo->exec("DELETE FROM `{$table}`");
                 if (is_int($count)) {
                     $deletedRows += $count;
+                }
+            }
+            // Also revoke mobile device tokens and clear pending upload metadata during complete erasure
+            foreach (['pending_uploads', 'api_tokens'] as $extraTable) {
+                try {
+                    $extraCount = $pdo->exec("DELETE FROM `{$extraTable}`");
+                    if (is_int($extraCount)) {
+                        $deletedRows += $extraCount;
+                    }
+                } catch (Throwable) {
+                    // Ignore if migration 006 not applied
                 }
             }
             $pdo->commit();

@@ -48,6 +48,7 @@
         document.addEventListener('keydown', (event) => {
             if (input.disabled) return;
             if (document.activeElement === input) return;
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
 
             if (/^[0-9]$/.test(event.key)) {
                 event.preventDefault();

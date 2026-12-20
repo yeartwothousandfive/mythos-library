@@ -68,12 +68,24 @@ final class MobileAuth
         }
 
         $now ??= time();
-        $lockedSeconds = $this->rateLimiter->remainingLockoutSeconds($now);
-        if ($lockedSeconds > 0) {
+
+        // Per-IP burst filter before reserving a global attempt slot
+        $ipBucket = $this->rateLimiter->consumeBucket('mobile_login', $clientIp, 20, 300, $now);
+        if (!$ipBucket['allowed']) {
             return [
                 'ok' => false,
                 'reason' => 'locked',
-                'locked_seconds' => $lockedSeconds,
+                'locked_seconds' => $ipBucket['retry_after'],
+            ];
+        }
+
+        // Atomically reserve an attempt slot BEFORE Argon2id to prevent concurrent brute-force races
+        $attempt = $this->rateLimiter->reserveAttempt($clientIp, $now);
+        if (!$attempt['allowed']) {
+            return [
+                'ok' => false,
+                'reason' => 'locked',
+                'locked_seconds' => $attempt['locked_seconds'],
             ];
         }
 
@@ -84,31 +96,30 @@ final class MobileAuth
         $verified = $validFormat && $hashMatch;
 
         if (!$verified) {
-            $failure = $this->rateLimiter->recordFailure($clientIp, $now);
             $this->audit?->record(
-                $failure['locked_seconds'] > 0 ? 'mobile.lockout' : 'mobile.login_failed',
+                $attempt['locked_seconds'] > 0 ? 'mobile.lockout' : 'mobile.login_failed',
                 'denied',
                 $clientIp,
                 null,
                 [
-                    'failed_count' => $failure['failed_count'],
-                    'locked_seconds' => $failure['locked_seconds'],
+                    'failed_count' => $attempt['failed_count'],
+                    'locked_seconds' => $attempt['locked_seconds'],
                 ]
             );
             usleep(random_int(150000, 350000));
 
-            if ($failure['locked_seconds'] > 0) {
+            if ($attempt['locked_seconds'] > 0) {
                 return [
                     'ok' => false,
                     'reason' => 'locked',
-                    'locked_seconds' => $failure['locked_seconds'],
+                    'locked_seconds' => $attempt['locked_seconds'],
                 ];
             }
 
             return [
                 'ok' => false,
                 'reason' => 'invalid_pin',
-                'attempts_until_lock' => $failure['attempts_until_lock'],
+                'attempts_until_lock' => $attempt['attempts_until_lock'],
             ];
         }
 

@@ -130,7 +130,7 @@
             credentials: 'same-origin',
         })
             .then((response) => {
-                if (response.ok || response.status === 204 || response.status === 401) {
+                if (response.ok || response.status === 204 || response.status === 401 || response.status === 403) {
                     lockConfirmed = true;
                     return true;
                 }
@@ -322,6 +322,37 @@
 
     // Exposed so reader iframes (foliate-js, PDF.js, TXT) report real reading activity
     window.__mythosMarkActivity = markUserActivity;
+
+    // Bounded OS file-picker guard so opening file pickers on mobile (/manage, /books/edit, /system)
+    // does not trigger false tab-switch lockouts while never leaving auto-lock disabled indefinitely.
+    let filePickerResetTimer = 0;
+    function markFilePickerOpen() {
+        window.__mythosFilePickerOpen = true;
+        window.clearTimeout(filePickerResetTimer);
+        filePickerResetTimer = window.setTimeout(() => {
+            window.__mythosFilePickerOpen = false;
+            if (!isLocked && document.visibilityState === 'hidden') {
+                triggerServerLock('hidden');
+            }
+        }, 90000);
+    }
+    window.__mythosMarkFilePickerOpen = markFilePickerOpen;
+
+    document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (target instanceof HTMLInputElement && target.type === 'file') {
+            markFilePickerOpen();
+        }
+    }, true);
+
+    window.addEventListener('focus', () => {
+        if (window.__mythosFilePickerOpen === true) {
+            window.setTimeout(() => {
+                window.__mythosFilePickerOpen = false;
+                window.clearTimeout(filePickerResetTimer);
+            }, 600);
+        }
+    });
 
     ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'].forEach((evt) => {
         window.addEventListener(evt, markUserActivity, { passive: true, capture: true });

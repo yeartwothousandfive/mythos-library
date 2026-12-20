@@ -144,10 +144,14 @@ final class Response
         // frame-ancestors must be 'self' (not 'none') because Chromium/Android inherit the parent
         // document's CSP into blob: iframes created by foliate-js; 'none' blocks the reader from
         // embedding its own same-origin chapter blobs. External sites still cannot frame the reader.
-        return "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' blob:; "
+        $csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' blob:; "
             . "img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' data: blob:; "
             . "frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; connect-src {$connectSrc}; "
             . "frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
+        if (self::$productionHttps) {
+            $csp .= '; upgrade-insecure-requests';
+        }
+        return $csp;
     }
 
     /**
@@ -162,9 +166,13 @@ final class Response
             $connectSrc .= ' ' . self::$extraConnectSrc;
         }
 
-        return "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
+        $csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
             . "img-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:; object-src 'none'; "
             . "connect-src {$connectSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+        if (self::$productionHttps) {
+            $csp .= '; upgrade-insecure-requests';
+        }
+        return $csp;
     }
 
     public function status(): int

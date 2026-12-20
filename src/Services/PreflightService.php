@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Mythos\Services;
 
 use Mythos\Config\Config;
+use Mythos\Core\Logger;
+use Mythos\Storage\R2Storage;
 use Mythos\Storage\StorageInterface;
 use PDO;
 use Throwable;
@@ -41,7 +43,7 @@ final class PreflightService
         $isProd = $config->isProduction();
 
         // 1. PHP Runtime & Extensions
-        $requiredExt = ['pdo', 'pdo_mysql', 'zip', 'json', 'mbstring', 'curl', 'openssl'];
+        $requiredExt = ['pdo', 'pdo_mysql', 'zip', 'json', 'mbstring', 'curl', 'openssl', 'zlib'];
         $missingExt = [];
         foreach ($requiredExt as $ext) {
             if (!extension_loaded($ext)) {
@@ -198,7 +200,7 @@ final class PreflightService
                     'id' => 'database',
                     'label' => 'Database Connection & TLS',
                     'status' => 'fail',
-                    'detail' => 'Database query failed: ' . $e->getMessage(),
+                    'detail' => 'Database query failed: ' . Logger::scrub($e->getMessage()),
                     'critical' => true,
                 ];
             }
@@ -227,14 +229,18 @@ final class PreflightService
                 : 'Using Local Development Storage fallback (set R2_* variables before deploying to Render).';
         }
 
-        // Optional live R2 connectivity probe (lists up to 1 prefix cleanly without writing)
+        // Optional live R2 connectivity probe (single max-keys=1 call without scanning the bucket)
         if ($liveStorageProbe && $storage !== null && $storage->isConfigured() && !$storage->isLocal()) {
             try {
-                $storage->listObjects('books/');
+                if ($storage instanceof R2Storage) {
+                    $storage->probeConnectivity('books/');
+                } else {
+                    $storage->listObjects('books/');
+                }
                 $storageDetail .= ' Live R2 API connectivity verified.';
             } catch (Throwable $e) {
                 $storageStatus = 'fail';
-                $storageDetail = 'Live R2 API check failed: ' . $e->getMessage();
+                $storageDetail = 'Live R2 API check failed: ' . Logger::scrub($e->getMessage());
             }
         }
 

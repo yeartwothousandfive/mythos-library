@@ -186,7 +186,7 @@
     let pendingConfirmForm = null;
     let pendingConfirmAction = null;
 
-    function openConfirmModal(title, message, acceptLabel, onConfirm) {
+    function openConfirmModal(title, message, acceptLabel, onConfirm, form = null) {
         if (!confirmDialog || !confirmTitle || !confirmMessage || !confirmAccept) {
             onConfirm();
             return;
@@ -194,6 +194,7 @@
         confirmTitle.textContent = title || 'Confirm action';
         confirmMessage.textContent = message || 'Are you sure you want to continue?';
         confirmAccept.textContent = acceptLabel || 'Confirm';
+        pendingConfirmForm = form;
         pendingConfirmAction = onConfirm;
         if (typeof confirmDialog.showModal === 'function') {
             confirmDialog.showModal();
@@ -203,21 +204,27 @@
         confirmAccept.focus();
     }
 
-    window.__mythosConfirm = openConfirmModal;
+    window.__mythosConfirm = (title, message, acceptLabel, onConfirm) => {
+        openConfirmModal(title, message, acceptLabel, onConfirm, null);
+    };
 
     if (confirmDialog) {
+        const clearPendingConfirm = () => {
+            pendingConfirmForm = null;
+            pendingConfirmAction = null;
+        };
+        confirmDialog.addEventListener('cancel', clearPendingConfirm);
+        confirmDialog.addEventListener('close', clearPendingConfirm);
         confirmDialog.querySelectorAll('[data-confirm-close]').forEach((btn) => {
             btn.addEventListener('click', () => {
-                pendingConfirmForm = null;
-                pendingConfirmAction = null;
+                clearPendingConfirm();
                 if (typeof confirmDialog.close === 'function') confirmDialog.close();
                 else confirmDialog.removeAttribute('open');
             });
         });
         confirmDialog.addEventListener('click', (event) => {
             if (event.target === confirmDialog) {
-                pendingConfirmForm = null;
-                pendingConfirmAction = null;
+                clearPendingConfirm();
                 if (typeof confirmDialog.close === 'function') confirmDialog.close();
                 else confirmDialog.removeAttribute('open');
             }
@@ -225,8 +232,7 @@
         confirmAccept?.addEventListener('click', () => {
             const form = pendingConfirmForm;
             const action = pendingConfirmAction;
-            pendingConfirmForm = null;
-            pendingConfirmAction = null;
+            clearPendingConfirm();
             if (typeof confirmDialog.close === 'function') confirmDialog.close();
             else confirmDialog.removeAttribute('open');
             if (form) {
@@ -245,7 +251,6 @@
         const msg = form.dataset.confirmMessage;
         if (!msg || form.dataset.confirmed === '1') return;
         event.preventDefault();
-        pendingConfirmForm = form;
         openConfirmModal(
             form.dataset.confirmTitle || 'Confirm action',
             msg,
@@ -254,7 +259,8 @@
                 form.dataset.confirmed = '1';
                 window.__mythosMarkInternalNavigation?.();
                 form.submit();
-            }
+            },
+            form
         );
     });
 

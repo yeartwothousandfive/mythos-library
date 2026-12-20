@@ -164,8 +164,8 @@ final class BotGuard
     {
         $path = strtolower($request->path());
 
-        // Never interfere with the lightweight Render health endpoint
-        if ($path === '/health') {
+        // Never interfere with Render liveness / readiness health endpoints
+        if ($path === '/health' || $path === '/health/ready') {
             return null;
         }
 
@@ -186,6 +186,11 @@ final class BotGuard
         }
 
         $uaLower = strtolower($ua);
+
+        // Allow Mythos companion Android app regardless of device Build.MODEL tokens
+        if (str_starts_with($uaLower, 'mythosandroid/')) {
+            return null;
+        }
 
         // Allow Render's own internal Go-http-client readiness probe on /
         if ($path === '/' && str_starts_with($uaLower, 'go-http-client/')) {
@@ -215,19 +220,22 @@ final class BotGuard
 
     private static function isBlockedProbePath(string $lowerPath): bool
     {
-        if (str_contains($lowerPath, '..')) {
-            return true;
-        }
-
-        foreach (self::BLOCKED_PATH_PREFIXES as $prefix) {
-            if ($lowerPath === $prefix || str_starts_with($lowerPath, $prefix . '/') || str_starts_with($lowerPath, $prefix . '.')) {
+        $decoded = strtolower(rawurldecode($lowerPath));
+        foreach ([$lowerPath, $decoded] as $candidate) {
+            if (str_contains($candidate, '..')) {
                 return true;
             }
-        }
 
-        foreach (self::BLOCKED_EXTENSIONS as $ext) {
-            if (str_ends_with($lowerPath, $ext)) {
-                return true;
+            foreach (self::BLOCKED_PATH_PREFIXES as $prefix) {
+                if ($candidate === $prefix || str_starts_with($candidate, $prefix . '/') || str_starts_with($candidate, $prefix . '.')) {
+                    return true;
+                }
+            }
+
+            foreach (self::BLOCKED_EXTENSIONS as $ext) {
+                if (str_ends_with($candidate, $ext)) {
+                    return true;
+                }
             }
         }
 

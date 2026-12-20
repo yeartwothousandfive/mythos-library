@@ -120,7 +120,7 @@ final class MetadataLookupService
     public static function isAllowedCoverUrl(string $url): bool
     {
         $url = trim($url);
-        if ($url === '' || strlen($url) > 1000) {
+        if ($url === '' || strlen($url) > 1000 || preg_match('/[\x00-\x20\x7F]/', $url) === 1) {
             return false;
         }
 
@@ -525,9 +525,10 @@ final class MetadataLookupService
      */
     private static function defaultHttpGet(string $url, int $maxBytes): array
     {
-        // SSRF defense-in-depth: ensure target host resolves only to public (non-private/reserved) IPs
+        // SSRF defense-in-depth: ensure target host resolves only to public IPv4/IPv6 addresses and pin IP in cURL
         $host = strtolower((string) parse_url($url, PHP_URL_HOST));
-        if ($host === '' || !self::resolvesToPublicIp($host)) {
+        $resolvedIps = $host !== '' ? self::resolvePublicIps($host) : [];
+        if ($resolvedIps === []) {
             return ['status' => 0, 'body' => '', 'headers' => []];
         }
 
@@ -540,12 +541,16 @@ final class MetadataLookupService
             $headers = [];
             $body = '';
             $overflow = false;
+            $port = (int) (parse_url($url, PHP_URL_PORT) ?: 443);
+            $pinnedIp = $resolvedIps[0];
+            $pinEntry = $host . ':' . $port . ':' . (str_contains($pinnedIp, ':') ? '[' . $pinnedIp . ']' : $pinnedIp);
 
             try {
                 curl_setopt_array($ch, [
                     CURLOPT_RETURNTRANSFER => false,
                     CURLOPT_FOLLOWLOCATION => false,
                     CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+                    CURLOPT_RESOLVE => [$pinEntry],
                     CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
                     CURLOPT_CONNECTTIMEOUT => 5,
                     CURLOPT_USERAGENT => self::USER_AGENT,
@@ -632,17 +637,43 @@ final class MetadataLookupService
         return ['status' => $status, 'body' => $body, 'headers' => $headers];
     }
 
-    private static function resolvesToPublicIp(string $host): bool
+    /**
+     * Resolves IPv4 (A) and IPv6 (AAAA) records for `$host`, rejecting any private/reserved address.
+     *
+     * @return list<string> Validated public IPs, or empty list if resolution fails or any record is non-public
+     */
+    private static function resolvePublicIps(string $host): array
     {
-        $ips = @gethostbynamel($host);
-        if (!is_array($ips) || $ips === []) {
-            return false;
-        }
-        foreach ($ips as $ip) {
-            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                return false;
+        $ips = [];
+        if (function_exists('dns_get_record')) {
+            $records = @dns_get_record($host, DNS_A | DNS_AAAA);
+            if (is_array($records)) {
+                foreach ($records as $rec) {
+                    if (isset($rec['ip']) && is_string($rec['ip'])) {
+                        $ips[] = $rec['ip'];
+                    } elseif (isset($rec['ipv6']) && is_string($rec['ipv6'])) {
+                        $ips[] = $rec['ipv6'];
+                    }
+                }
             }
         }
-        return true;
+        if ($ips === []) {
+            $fallback = @gethostbynamel($host);
+            if (is_array($fallback)) {
+                $ips = $fallback;
+            }
+        }
+        if ($ips === []) {
+            return [];
+        }
+
+        $publicIps = [];
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                return [];
+            }
+            $publicIps[] = $ip;
+        }
+        return $publicIps;
     }
 }

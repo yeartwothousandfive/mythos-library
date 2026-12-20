@@ -459,6 +459,10 @@ body {
         bottom: 0;
         margin: 0 auto;
         max-width: 560px;
+        max-height: 85dvh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
         padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
         background: var(--bg-surface);
         border: 1px solid var(--border-subtle);
@@ -467,7 +471,7 @@ body {
         box-shadow: 0 -14px 44px rgba(4, 9, 13, 0.5);
         transform: translateY(100%);
         transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-        touch-action: none;
+        touch-action: pan-y;
     }
 
     .sheet-root.is-open .sheet-scrim {
@@ -486,8 +490,16 @@ body {
         margin: 0.25rem auto 0.75rem;
     }
 
+    .sheet-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-bottom: 0.5rem;
+    }
+
     .sheet-title {
-        margin: 0 0 0.5rem 0.35rem;
+        margin: 0 0 0 0.35rem;
         font-family: var(--font-serif);
         font-size: 0.82rem;
         font-weight: 700;

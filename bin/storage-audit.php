@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/autoload.php';
 
 use Mythos\Config\Config;
 use Mythos\Core\Database;
+use Mythos\Core\Logger;
 use Mythos\Services\BackupService;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\StorageFactory;
@@ -47,21 +48,35 @@ $asJson = isset($options['json']);
 
 $rootDir = dirname(__DIR__);
 $config = Config::load($rootDir);
-$pdo = Database::connect($config);
-$storage = StorageFactory::create($config);
+Logger::registerSecrets([
+    $config->appKey(),
+    $config->dbPass(),
+    $config->r2SecretAccessKey(),
+    $config->telegramBotToken(),
+    $config->telegramWebhookSecret(),
+    $config->pinHash() ?? '',
+]);
 
-if (!$storage->isConfigured()) {
-    fwrite(STDERR, "Error: Storage backend is not configured.\n");
-    exit(1);
-}
+try {
+    $pdo = Database::connect($config);
+    $storage = StorageFactory::create($config);
 
-$backupService = new BackupService();
-$audit = $backupService->auditStorage($pdo, $storage);
-$pruneResult = null;
+    if (!$storage->isConfigured()) {
+        fwrite(STDERR, "Error: Storage backend is not configured.\n");
+        exit(1);
+    }
 
-if ($prune) {
-    $pruneResult = $backupService->pruneOrphanedObjects($pdo, $storage, $minAge);
+    $backupService = new BackupService();
+    $pruneResult = null;
+
+    if ($prune) {
+        // pruneOrphanedObjects() runs its own internal audit before deleting, so only audit once afterward
+        $pruneResult = $backupService->pruneOrphanedObjects($pdo, $storage, $minAge);
+    }
     $audit = $backupService->auditStorage($pdo, $storage);
+} catch (Throwable $e) {
+    fwrite(STDERR, 'Storage audit error: ' . Logger::scrub($e->getMessage()) . "\n");
+    exit(1);
 }
 
 if ($asJson) {

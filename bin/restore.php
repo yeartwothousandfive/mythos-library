@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/autoload.php';
 
 use Mythos\Config\Config;
 use Mythos\Core\Database;
+use Mythos\Core\Logger;
 use Mythos\Services\BackupService;
 use Mythos\Services\FileValidator;
 use Mythos\Storage\StorageFactory;
@@ -65,7 +66,19 @@ try {
     exit(1);
 }
 
-$verify = $backupService->verifySnapshot($snapshot);
+$rootDir = dirname(__DIR__);
+$config = Config::load($rootDir);
+Logger::registerSecrets([
+    $config->appKey(),
+    $config->dbPass(),
+    $config->r2SecretAccessKey(),
+    $config->telegramBotToken(),
+    $config->telegramWebhookSecret(),
+    $config->pinHash() ?? '',
+]);
+
+$hmacKey = $config->appKey() !== '' ? $config->appKey() : null;
+$verify = $backupService->verifySnapshot($snapshot, $hmacKey);
 echo "=== Mythos Library — Backup Verification ===\n";
 echo "  File:       {$filePath}\n";
 echo "  Format:     {$verify['format']}\n";
@@ -97,43 +110,46 @@ if ($verifyOnly) {
     exit(0);
 }
 
-$rootDir = dirname(__DIR__);
-$config = Config::load($rootDir);
-$pdo = Database::connect($config);
+try {
+    $pdo = Database::connect($config);
 
-if ($apply) {
-    if (!isset($options['yes'])) {
-        fwrite(STDERR, "\nRefusing to overwrite database without --yes confirmation flag.\n");
-        fwrite(STDERR, "Run with --apply --yes to perform the atomic restore.\n");
-        exit(1);
-    }
-
-    echo "\nRestoring snapshot atomically into {$config->dbName()}...\n";
-    $result = $backupService->restoreSnapshot($pdo, $snapshot, false);
-    if (!$result['ok']) {
-        fwrite(STDERR, "Restore verification failed:\n");
-        foreach ($result['errors'] as $err) {
-            fwrite(STDERR, "  - {$err}\n");
+    if ($apply) {
+        if (!isset($options['yes'])) {
+            fwrite(STDERR, "\nRefusing to overwrite database without --yes confirmation flag.\n");
+            fwrite(STDERR, "Run with --apply --yes to perform the atomic restore.\n");
+            exit(1);
         }
-        exit(1);
-    }
 
-    echo "Restore COMPLETED and post-restore row counts verified ({$result['total_rows']} total rows).\n";
-
-    if (isset($options['verify-storage'])) {
-        $storage = StorageFactory::create($config);
-        $audit = $backupService->auditStorage($pdo, $storage);
-        echo "\nStorage Verification ({$audit['backend']}):\n";
-        echo "  Referenced: {$audit['db_referenced_count']} | Matched: {$audit['matched_count']} | Missing: " . count($audit['missing_in_storage']) . "\n";
-        if (!$audit['ok']) {
-            fwrite(STDERR, "Warning: Some book files or covers are missing from storage. Restore your R2 backup via rclone.\n");
-            exit(2);
+        echo "\nRestoring snapshot atomically into {$config->dbName()}...\n";
+        $result = $backupService->restoreSnapshot($pdo, $snapshot, false);
+        if (!$result['ok']) {
+            fwrite(STDERR, "Restore verification failed:\n");
+            foreach ($result['errors'] as $err) {
+                fwrite(STDERR, "  - {$err}\n");
+            }
+            exit(1);
         }
+
+        echo "Restore COMPLETED and post-restore row counts verified ({$result['total_rows']} total rows).\n";
+
+        if (isset($options['verify-storage'])) {
+            $storage = StorageFactory::create($config);
+            $audit = $backupService->auditStorage($pdo, $storage);
+            echo "\nStorage Verification ({$audit['backend']}):\n";
+            echo "  Referenced: {$audit['db_referenced_count']} | Matched: {$audit['matched_count']} | Missing: " . count($audit['missing_in_storage']) . "\n";
+            if (!$audit['ok']) {
+                fwrite(STDERR, "Warning: Some book files or covers are missing from storage. Restore your R2 backup via rclone.\n");
+                exit(2);
+            }
+        }
+        exit(0);
     }
+
+    // Dry-run mode
+    $dry = $backupService->restoreSnapshot($pdo, $snapshot, true);
+    echo "\nDry-run OK (database connection verified, {$dry['total_rows']} rows ready to restore, no changes written).\n";
     exit(0);
+} catch (Throwable $e) {
+    fwrite(STDERR, 'Restore error: ' . Logger::scrub($e->getMessage()) . "\n");
+    exit(1);
 }
-
-// Dry-run mode
-$dry = $backupService->restoreSnapshot($pdo, $snapshot, true);
-echo "\nDry-run OK (database connection verified, {$dry['total_rows']} rows ready to restore, no changes written).\n";
-exit(0);

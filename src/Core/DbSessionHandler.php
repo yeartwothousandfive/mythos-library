@@ -108,6 +108,10 @@ final class DbSessionHandler implements SessionHandlerInterface, SessionUpdateTi
         if (!$this->isValidSessionIdFormat($id)) {
             return false;
         }
+        // Avoid writing empty rows to TiDB for cookieless unauthenticated 404/GET probes
+        if ($data === '') {
+            return true;
+        }
 
         $now = time();
         $expiresAt = $now + $this->idleLifetimeSeconds;

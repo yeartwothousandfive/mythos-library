@@ -159,3 +159,40 @@ test('Mythos design toolkit palette tokens, SVG brand mark & PWA manifest stay c
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/manifest.webmanifest'), 'utf8'));
     assert.equal(manifest.theme_color, '#141e25');
 });
+
+test('sanitizeChapterHtml blocks <noscript> mXSS, <template>, SVG data URLs, entity protocols, unquoted URLs & slash handlers', () => {
+    assert.equal(isDangerousUrl('data:image/svg+xml,<svg onload=alert(1)>'), true);
+    assert.equal(isDangerousUrl('&#106;avascript:alert(1)'), true);
+    assert.equal(isDangerousUrl('&#x6a;avascript:alert(1)'), true);
+
+    const mxss = `<noscript><p title="</noscript><script src='/assets/js/app-shell.js'></script>"></p></noscript>`
+        + `<template><img src=x onerror=alert(1)></template>`
+        + `<img/onerror=alert(2) src="ok.png">`
+        + `<a href=javascript:alert(3)>unquoted</a>`
+        + `<a href="&#106;avascript:alert(4)">entity</a>`
+        + `<meta http-equiv="set-cookie" content="a=b">`;
+    const clean = sanitizeChapterHtml(mxss);
+    assert.equal(/<noscript\b/i.test(clean), false, 'removes <noscript>');
+    assert.equal(/<template\b/i.test(clean), false, 'removes <template>');
+    assert.equal(/onerror\s*=/i.test(clean), false, 'removes slash-separated onerror');
+    assert.equal(/javascript:/i.test(clean), false, 'removes unquoted/entity javascript URLs');
+    assert.equal(/set-cookie/i.test(clean), false, 'removes meta set-cookie');
+});
+
+test('Frontend regressions: confirm dialog reset, list-view pagination, cross-realm click & WCAG danger tokens', () => {
+    const appShell = fs.readFileSync(path.join(ROOT, 'public/assets/js/app-shell.js'), 'utf8');
+    assert.equal(appShell.includes("confirmDialog.addEventListener('cancel', clearPendingConfirm)"), true);
+    assert.equal(appShell.includes("confirmDialog.addEventListener('close', clearPendingConfirm)"), true);
+
+    const libraryTpl = fs.readFileSync(path.join(ROOT, 'templates/library/index.php'), 'utf8');
+    const gridEnd = libraryTpl.indexOf('</section>\n<?php endif; ?>');
+    const paginationPos = libraryTpl.indexOf('class="pagination-bar"');
+    assert.equal(gridEnd > 0 && paginationPos > gridEnd, true, 'Pagination must render outside Grid View else branch so List View paginates');
+
+    const foliate = fs.readFileSync(path.join(ROOT, 'public/assets/js/reader/engine-foliate.js'), 'utf8');
+    assert.equal(foliate.includes('event.target instanceof Element'), false, 'Avoid cross-realm instanceof Element inside chapter iframe');
+    assert.equal(foliate.includes('doc.defaultView?.getSelection?.()'), true, 'Use iframe window getSelection to resist DOM clobbering');
+
+    const readerCss = fs.readFileSync(path.join(ROOT, 'public/assets/css/reader.css'), 'utf8');
+    assert.equal(readerCss.includes('--r-danger: #a42626'), true, 'Light reader theme defines WCAG AA danger color');
+});

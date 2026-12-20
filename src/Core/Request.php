@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mythos\Core;
 
+use Mythos\Config\Config;
+
 final class Request
 {
     private string $method;
@@ -92,12 +94,13 @@ final class Request
         }
 
         $remoteAddr = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
-        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        $proxies = $trustedProxies ?? Config::DEFAULT_TRUSTED_PROXIES;
         $fromTrustedProxy = self::isTrustedProxy($remoteAddr, $proxies);
 
+        $forwardedProto = strtolower(trim(explode(',', $headers['x-forwarded-proto'] ?? '', 2)[0]));
         $isHttps = (
             (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
-            ($fromTrustedProxy && strtolower($headers['x-forwarded-proto'] ?? '') === 'https')
+            ($fromTrustedProxy && $forwardedProto === 'https')
         );
 
         $clientIp = self::extractClientIp($remoteAddr, $headers, $proxies, $trustCloudflare);
@@ -118,12 +121,12 @@ final class Request
         string $remoteAddr,
         array $headers,
         ?array $trustedProxies = null,
-        bool $trustCloudflare = true
+        bool $trustCloudflare = false
     ): string {
         $remoteAddr = trim($remoteAddr) !== '' ? trim($remoteAddr) : '127.0.0.1';
         $validRemote = filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '127.0.0.1';
 
-        $proxies = $trustedProxies ?? ['127.0.0.1', '::1', '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+        $proxies = $trustedProxies ?? Config::DEFAULT_TRUSTED_PROXIES;
         if (!self::isTrustedProxy($validRemote, $proxies)) {
             return $validRemote;
         }
@@ -149,7 +152,7 @@ final class Request
                 if ($fallbackValid === null) {
                     $fallbackValid = $candidate;
                 }
-                if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+                if (!self::isTrustedProxy($candidate, $proxies)) {
                     return $candidate;
                 }
             }
@@ -172,13 +175,27 @@ final class Request
             return false;
         }
 
+        // Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:10.0.0.1) so IPv4 CIDRs match reliably
+        if (str_starts_with(strtolower($ip), '::ffff:')) {
+            $mappedV4 = substr($ip, 7);
+            if (filter_var($mappedV4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                $ip = $mappedV4;
+            }
+        }
+
+        $ipBin = @inet_pton($ip);
+        if ($ipBin === false) {
+            return false;
+        }
+
         foreach ($trustedProxies as $rule) {
             $rule = trim($rule);
             if ($rule === '*') {
                 return true;
             }
             if (!str_contains($rule, '/')) {
-                if (strcasecmp($ip, $rule) === 0) {
+                $ruleBin = @inet_pton($rule);
+                if ($ruleBin !== false && $ruleBin === $ipBin) {
                     return true;
                 }
                 continue;
@@ -188,9 +205,8 @@ final class Request
             if (!ctype_digit($bitsRaw)) {
                 continue;
             }
-            $ipBin = @inet_pton($ip);
             $subnetBin = @inet_pton($subnet);
-            if ($ipBin === false || $subnetBin === false || strlen($ipBin) !== strlen($subnetBin)) {
+            if ($subnetBin === false || strlen($ipBin) !== strlen($subnetBin)) {
                 continue;
             }
 
@@ -304,25 +320,84 @@ final class Request
             || str_starts_with($this->path, '/api/');
     }
 
-    public function rawBody(): string
+    public function rawBody(?int $maxBytes = null): string
     {
         if ($this->rawBody === null) {
-            $raw = file_get_contents('php://input');
+            $raw = $maxBytes !== null
+                ? file_get_contents('php://input', false, null, 0, $maxBytes + 1)
+                : file_get_contents('php://input');
             $this->rawBody = is_string($raw) ? $raw : '';
         }
         return $this->rawBody;
     }
 
     /**
+     * Streams the request body directly into a local file without loading large uploads into RAM.
+     * Returns written byte count, or -1 if the body exceeded `$maxBytes` (or -2 on I/O error).
+     */
+    public function streamBodyToFile(string $destPath, int $maxBytes): int
+    {
+        if ($this->rawBody !== null) {
+            $len = strlen($this->rawBody);
+            if ($len > $maxBytes) {
+                return -1;
+            }
+            return file_put_contents($destPath, $this->rawBody) === false ? -2 : $len;
+        }
+
+        $in = @fopen('php://input', 'rb');
+        if ($in === false) {
+            return -2;
+        }
+        $out = @fopen($destPath, 'wb');
+        if ($out === false) {
+            fclose($in);
+            return -2;
+        }
+
+        $written = 0;
+        $overflow = false;
+        try {
+            while (!feof($in)) {
+                $chunk = fread($in, 65536);
+                if ($chunk === false) {
+                    return -2;
+                }
+                if ($chunk === '') {
+                    continue;
+                }
+                $written += strlen($chunk);
+                if ($written > $maxBytes) {
+                    $overflow = true;
+                    break;
+                }
+                if (fwrite($out, $chunk) === false) {
+                    return -2;
+                }
+            }
+        } finally {
+            fclose($in);
+            fclose($out);
+        }
+
+        if ($overflow) {
+            @unlink($destPath);
+            return -1;
+        }
+
+        return $written;
+    }
+
+    /**
      * @return array<string, mixed>
      */
-    public function jsonBody(): array
+    public function jsonBody(int $maxBytes = 8388608): array
     {
-        $raw = $this->rawBody();
-        if ($raw === '') {
+        $raw = $this->rawBody($maxBytes);
+        if ($raw === '' || strlen($raw) > $maxBytes) {
             return [];
         }
-        $decoded = json_decode($raw, true);
+        $decoded = json_decode($raw, true, 64);
         return is_array($decoded) ? $decoded : [];
     }
 

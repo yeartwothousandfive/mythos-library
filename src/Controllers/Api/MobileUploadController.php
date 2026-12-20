@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mythos\Controllers\Api;
 
 use Mythos\Config\Config;
+use Mythos\Core\Logger;
 use Mythos\Core\MobileAuth;
 use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
@@ -178,7 +179,7 @@ final class MobileUploadController
     public function complete(Request $request): Response
     {
         if ($this->rateLimiter !== null) {
-            $rl = $this->rateLimiter->consumeBucket('mobile_upload_init', $request->clientIp(), 60, 60);
+            $rl = $this->rateLimiter->consumeBucket('mobile_upload_complete', $request->clientIp(), 60, 60);
             if (!$rl['allowed']) {
                 return Response::json(['error' => 'Too many upload requests. Please wait a moment and retry.'], 429)
                     ->withHeader('Retry-After', (string) $rl['retry_after']);
@@ -200,7 +201,8 @@ final class MobileUploadController
 
         try {
             $head = $this->storage->headObject($storageKey);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            Logger::warning('mobile.upload_head_failed', $e->getMessage());
             return Response::json(['error' => 'Unable to verify uploaded file in storage.'], 502);
         }
 
@@ -208,7 +210,16 @@ final class MobileUploadController
             return Response::json(['error' => 'Uploaded file was not found in storage. Please retry.'], 400);
         }
 
-        $this->consumeTicket($uploadId);
+        // Atomically claim the ticket so concurrent retries cannot race or delete a committed book file
+        if (!$this->consumeTicket($uploadId)) {
+            return Response::json(['error' => 'Upload is already being finalized or has completed.'], 409);
+        }
+
+        $uploadedMime = strtolower(trim(explode(';', (string) ($head['content_type'] ?? ''), 2)[0]));
+        if (in_array($uploadedMime, ['text/html', 'application/xhtml+xml', 'image/svg+xml', 'text/javascript', 'application/javascript'], true)) {
+            $this->safeDeleteIfUnreferenced($storageKey);
+            return Response::json(['error' => 'Unsupported active content type rejected.'], 422);
+        }
 
         $actualSize = (int) $head['size'];
         if ($actualSize <= 0 || $actualSize > $this->config->maxUploadBytes()) {
@@ -261,8 +272,9 @@ final class MobileUploadController
                     'book_id' => $targetBookId,
                     'file_id' => $fileId,
                 ], 200);
-            } catch (Throwable) {
-                $this->safeDelete($storageKey);
+            } catch (Throwable $e) {
+                Logger::error('mobile.upload_attach_failed', $e->getMessage());
+                $this->safeDeleteIfUnreferenced($storageKey);
                 return Response::json(['error' => 'Failed to attach file to book.'], 500);
             }
         }
@@ -357,8 +369,9 @@ final class MobileUploadController
 
         try {
             $bookId = $this->books->createBookWithFile($bookData, $fileData);
-        } catch (Throwable) {
-            $this->safeDelete($storageKey);
+        } catch (Throwable $e) {
+            Logger::error('mobile.upload_create_failed', $e->getMessage());
+            $this->safeDeleteIfUnreferenced($storageKey);
             if ($coverStorageKey !== null) {
                 $this->safeDelete($coverStorageKey);
             }
@@ -366,6 +379,11 @@ final class MobileUploadController
         }
 
         $createdBook = $this->books->findBookById($bookId);
+        if (is_array($createdBook)) {
+            $createdBook['has_cover'] = !empty($createdBook['cover_storage_key']);
+            $createdBook['cover_url'] = $createdBook['has_cover'] ? "/api/v1/books/{$bookId}/cover" : null;
+            $createdBook['progress_by_format'] = [];
+        }
         return Response::json([
             'ok' => true,
             'book_id' => $bookId,
@@ -381,13 +399,20 @@ final class MobileUploadController
      */
     public function abort(Request $request): Response
     {
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('mobile_upload_abort', $request->clientIp(), 60, 60);
+            if (!$rl['allowed']) {
+                return Response::json(['error' => 'Too many requests. Please wait a moment and retry.'], 429)
+                    ->withHeader('Retry-After', (string) $rl['retry_after']);
+            }
+        }
+
         $body = $request->jsonBody();
         $uploadId = trim((string) ($body['upload_id'] ?? ''));
         $ticket = $this->peekTicket($uploadId);
-        if ($ticket !== null) {
-            $this->consumeTicket($uploadId);
+        if ($ticket !== null && $this->consumeTicket($uploadId)) {
             if (!empty($ticket['storage_key'])) {
-                $this->safeDelete((string) $ticket['storage_key']);
+                $this->safeDeleteIfUnreferenced((string) $ticket['storage_key']);
             }
         }
         return Response::json(['ok' => true]);
@@ -398,31 +423,51 @@ final class MobileUploadController
      */
     public function localUpload(Request $request): Response
     {
-        if (!$this->storage instanceof LocalStorage) {
+        if ($this->config->isProduction() || !$this->storage instanceof LocalStorage) {
             return Response::json(['error' => 'Local upload endpoint is disabled in R2 mode.'], 404);
         }
 
         $key = (string) ($request->query('key') ?? '');
         $expires = (int) ($request->query('expires') ?? '0');
         $ct = (string) ($request->query('ct') ?? 'application/octet-stream');
-        $len = (int) ($request->query('len') ?? '0');
+        $lenRaw = $request->query('len');
+        $expectedLen = ($lenRaw !== null && ctype_digit($lenRaw)) ? (int) $lenRaw : null;
         $sig = (string) ($request->query('sig') ?? '');
 
-        if ($key === '' || $sig === '' || !$this->storage->verifySignedPut($key, $expires, $ct, $sig, $len > 0 ? $len : null)) {
+        if ($key === '' || $sig === '' || !$this->storage->verifySignedPut($key, $expires, $ct, $sig, $expectedLen)) {
             return Response::json(['error' => 'Invalid or expired upload signature.'], 403);
         }
 
-        $rawBytes = $request->rawBody();
-        if ($rawBytes === '') {
-            return Response::json(['error' => 'Empty upload body.'], 400);
+        $maxBytes = $this->config->maxUploadBytes();
+        if ($expectedLen !== null && $expectedLen > 0) {
+            $maxBytes = min($maxBytes, $expectedLen);
         }
 
-        if (strlen($rawBytes) > $this->config->maxUploadBytes()) {
-            return Response::json(['error' => 'Uploaded body exceeds maximum size.'], 413);
+        $tmpFile = tempnam(sys_get_temp_dir(), 'mythos_mlocal_');
+        if ($tmpFile === false) {
+            return Response::json(['error' => 'Failed to allocate temporary upload file.'], 500);
         }
 
-        $this->storage->putObject($key, $rawBytes, $ct);
-        return Response::json(['ok' => true, 'size' => strlen($rawBytes)], 200);
+        try {
+            $written = $request->streamBodyToFile($tmpFile, $maxBytes);
+            if ($written === -1) {
+                return Response::json(['error' => 'Uploaded body exceeds maximum size.'], 413);
+            }
+            if ($written === -2) {
+                return Response::json(['error' => 'Failed to read uploaded body.'], 500);
+            }
+            if ($written === 0) {
+                return Response::json(['error' => 'Empty upload body.'], 400);
+            }
+
+            $this->storage->putObjectFromFile($key, $tmpFile, $ct);
+            return Response::json(['ok' => true, 'size' => $written], 200);
+        } catch (Throwable $e) {
+            Logger::error('mobile.local_upload_failed', $e->getMessage());
+            return Response::json(['error' => 'Failed to store uploaded file.'], 500);
+        } finally {
+            @unlink($tmpFile);
+        }
     }
 
     /**
@@ -447,35 +492,67 @@ final class MobileUploadController
         }
 
         $currentTokenId = $this->mobileAuth->currentTokenId();
-        if ($row['token_id'] !== null && $currentTokenId !== null && (int) $row['token_id'] !== $currentTokenId) {
+        // Fail closed when ticket is bound to a token or caller lacks matching token ownership
+        if ($row['token_id'] === null || $currentTokenId === null || (int) $row['token_id'] !== $currentTokenId) {
             return null;
         }
 
         if ((int) $row['expires_at'] < time()) {
-            $this->consumeTicket($uploadId);
+            if ($this->consumeTicket($uploadId) && !empty($row['storage_key'])) {
+                $this->safeDeleteIfUnreferenced((string) $row['storage_key']);
+            }
             return null;
         }
 
         return $row;
     }
 
-    private function consumeTicket(string $uploadId): void
+    private function consumeTicket(string $uploadId): bool
     {
         if ($uploadId === '') {
-            return;
+            return false;
         }
-        $stmt = $this->pdo->prepare('DELETE FROM `pending_uploads` WHERE upload_id = :upload_id');
-        $stmt->execute([':upload_id' => $uploadId]);
+        $currentTokenId = $this->mobileAuth->currentTokenId();
+        if ($currentTokenId !== null) {
+            $stmt = $this->pdo->prepare('DELETE FROM `pending_uploads` WHERE upload_id = :upload_id AND token_id = :tid');
+            $stmt->execute([':upload_id' => $uploadId, ':tid' => $currentTokenId]);
+        } else {
+            $stmt = $this->pdo->prepare('DELETE FROM `pending_uploads` WHERE upload_id = :upload_id');
+            $stmt->execute([':upload_id' => $uploadId]);
+        }
+        return $stmt->rowCount() === 1;
     }
 
     private function pruneExpiredTickets(): void
     {
         try {
-            $stmt = $this->pdo->prepare('DELETE FROM `pending_uploads` WHERE expires_at < :now');
-            $stmt->execute([':now' => time()]);
+            $now = time();
+            $sel = $this->pdo->prepare('SELECT upload_id, storage_key FROM `pending_uploads` WHERE expires_at < :now LIMIT 50');
+            $sel->execute([':now' => $now]);
+            $expired = $sel->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($expired as $row) {
+                $del = $this->pdo->prepare('DELETE FROM `pending_uploads` WHERE upload_id = :id');
+                $del->execute([':id' => (string) $row['upload_id']]);
+                if ($del->rowCount() === 1 && !empty($row['storage_key'])) {
+                    $this->safeDeleteIfUnreferenced((string) $row['storage_key']);
+                }
+            }
         } catch (Throwable) {
             // Non-fatal cleanup
         }
+    }
+
+    private function safeDeleteIfUnreferenced(string $storageKey): void
+    {
+        try {
+            if ($this->books->hasFileWithStorageKey($storageKey)) {
+                return;
+            }
+        } catch (Throwable) {
+            // Fail safe: do not delete if we cannot verify DB ownership
+            return;
+        }
+        $this->safeDelete($storageKey);
     }
 
     private function safeDelete(string $storageKey): void

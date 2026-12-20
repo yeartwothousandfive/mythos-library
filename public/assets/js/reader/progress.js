@@ -188,7 +188,19 @@ export function saveProgress(useBeacon, force = false) {
     }
 
     if (useBeacon && typeof navigator.sendBeacon === 'function') {
-        navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }));
+        const queued = navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }));
+        if (!queued) {
+            window.MythosOffline?.queueProgress({
+                bookId: info.bookId,
+                fileId: info.fileId,
+                format: info.format,
+                position: state.position,
+                label: state.label,
+                percent: currentPercentNumber(),
+                baseUpdatedAt: lastKnownServerUpdatedAt,
+            });
+            lastSavedJson = '';
+        }
         return;
     }
     fetch(url, {
@@ -214,8 +226,23 @@ export function saveProgress(useBeacon, force = false) {
             showSyncBanner(data.server_progress);
             return;
         }
-        if (response.ok && typeof data?.updated_at === 'string') {
-            lastKnownServerUpdatedAt = data.updated_at;
+        if (response.ok) {
+            if (typeof data?.updated_at === 'string') {
+                lastKnownServerUpdatedAt = data.updated_at;
+            }
+            return;
+        }
+        if (response.status >= 500) {
+            window.MythosOffline?.queueProgress({
+                bookId: info.bookId,
+                fileId: info.fileId,
+                format: info.format,
+                position: state.position,
+                label: state.label,
+                percent: currentPercentNumber(),
+                baseUpdatedAt: lastKnownServerUpdatedAt,
+            });
+            lastSavedJson = '';
         }
     }).catch(() => {
         if (reqSeq !== saveSeq) return;
@@ -280,19 +307,21 @@ export function flushReadingSession(useBeacon) {
         return;
     }
     if (session.activeSeconds === session.lastSentSeconds && !useBeacon) return;
-    session.lastSentSeconds = session.activeSeconds;
+    const sendingSeconds = session.activeSeconds;
     if (useBeacon) lastBeaconFlushAt = now;
 
     const payload = {
         _csrf: csrfToken,
-        duration_seconds: session.activeSeconds,
+        duration_seconds: sendingSeconds,
         progress_end: currentPercentNumber(),
     };
     const json = JSON.stringify(payload);
     const url = `/api/books/${info.bookId}/sessions/${session.id}`;
 
     if (useBeacon && typeof navigator.sendBeacon === 'function') {
-        navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }));
+        if (navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }))) {
+            session.lastSentSeconds = sendingSeconds;
+        }
         return;
     }
 
@@ -307,6 +336,10 @@ export function flushReadingSession(useBeacon) {
         credentials: 'same-origin',
         keepalive: true,
         body: json,
+    }).then((response) => {
+        if (response.ok) {
+            session.lastSentSeconds = Math.max(session.lastSentSeconds, sendingSeconds);
+        }
     }).catch(() => {});
 }
 

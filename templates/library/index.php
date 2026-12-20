@@ -551,33 +551,33 @@ $quickUrl = static function (array $override) use ($filters, $currentSort): stri
             </article>
         <?php endforeach; ?>
     </section>
+<?php endif; ?>
 
-    <?php if (($totalPages ?? 1) > 1): ?>
-        <?php
-        $pg = (int) ($page ?? 1);
-        $tp = (int) ($totalPages ?? 1);
-        $baseQs = (string) ($currentQueryString ?? '');
-        $buildPageUrl = static function (int $targetPage) use ($baseQs): string {
-            $sep = $baseQs !== '' ? '&' : '';
-            $qs = $baseQs . ($targetPage > 1 ? $sep . 'page=' . $targetPage : '');
-            return '/library' . ($qs !== '' ? '?' . $qs : '');
-        };
-        ?>
-        <nav class="pagination-bar" aria-label="Bookshelf pagination">
-            <span class="pagination-info">
-                Page <?= $e((string) $pg) ?> of <?= $e((string) $tp) ?>
-                (<?= $e((string) $bookCount) ?> book<?= $bookCount === 1 ? '' : 's' ?>)
-            </span>
-            <div class="pagination-actions">
-                <?php if ($pg > 1): ?>
-                    <a href="<?= $e($buildPageUrl($pg - 1)) ?>" class="btn btn-outline btn-sm">&larr; Previous</a>
-                <?php endif; ?>
-                <?php if ($pg < $tp): ?>
-                    <a href="<?= $e($buildPageUrl($pg + 1)) ?>" class="btn btn-outline btn-sm">Next &rarr;</a>
-                <?php endif; ?>
-            </div>
-        </nav>
-    <?php endif; ?>
+<?php if (($totalPages ?? 1) > 1): ?>
+    <?php
+    $pg = (int) ($page ?? 1);
+    $tp = (int) ($totalPages ?? 1);
+    $baseQs = (string) ($currentQueryString ?? '');
+    $buildPageUrl = static function (int $targetPage) use ($baseQs): string {
+        $sep = $baseQs !== '' ? '&' : '';
+        $qs = $baseQs . ($targetPage > 1 ? $sep . 'page=' . $targetPage : '');
+        return '/library' . ($qs !== '' ? '?' . $qs : '');
+    };
+    ?>
+    <nav class="pagination-bar" aria-label="Bookshelf pagination">
+        <span class="pagination-info">
+            Page <?= $e((string) $pg) ?> of <?= $e((string) $tp) ?>
+            (<?= $e((string) $bookCount) ?> book<?= $bookCount === 1 ? '' : 's' ?>)
+        </span>
+        <div class="pagination-actions">
+            <?php if ($pg > 1): ?>
+                <a href="<?= $e($buildPageUrl($pg - 1)) ?>" class="btn btn-outline btn-sm">&larr; Previous</a>
+            <?php endif; ?>
+            <?php if ($pg < $tp): ?>
+                <a href="<?= $e($buildPageUrl($pg + 1)) ?>" class="btn btn-outline btn-sm">Next &rarr;</a>
+            <?php endif; ?>
+        </div>
+    </nav>
 <?php endif; ?>
 
 <?php if ($bookCount > 0): ?>

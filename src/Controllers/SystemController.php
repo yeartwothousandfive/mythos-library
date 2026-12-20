@@ -460,7 +460,21 @@ final class SystemController
             return Response::redirect('/system');
         }
 
+        if ($this->rateLimiter !== null) {
+            $rl = $this->rateLimiter->consumeBucket('library_erase', $request->clientIp(), 5, 300);
+            if (!$rl['allowed']) {
+                Flash::set('error', 'Too many erasure attempts. Please wait a few minutes before retrying.');
+                return Response::redirect('/system');
+            }
+            $lockedSecs = $this->rateLimiter->remainingLockoutSeconds();
+            if ($lockedSecs > 0) {
+                Flash::set('error', "PIN verification is temporarily locked ({$lockedSecs}s remaining).");
+                return Response::redirect('/system');
+            }
+        }
+
         if ($pinHash === null || preg_match('/^\d{6}$/', $pin) !== 1 || !password_verify($pin, $pinHash)) {
+            $this->rateLimiter?->recordFailure($request->clientIp());
             $this->audit?->record('library.erase', 'denied', $request->clientIp(), 'library');
             Flash::set('error', 'Erasure cancelled: your 6-digit PIN did not match.');
             return Response::redirect('/system');
@@ -469,12 +483,16 @@ final class SystemController
         try {
             $result = $this->backup->eraseAllLibraryData($this->pdo, $this->storage);
             $this->audit?->record('library.erase', 'ok', $request->clientIp(), 'library', $result);
+            $failedNote = $result['failed_objects'] > 0
+                ? sprintf(' (%d storage object(s) could not be deleted — run Storage Audit to retry.)', $result['failed_objects'])
+                : '';
             Flash::set(
-                'success',
+                $result['failed_objects'] > 0 ? 'warning' : 'success',
                 sprintf(
-                    'Library completely erased: removed %d database row(s) and %d stored file(s).',
+                    'Library completely erased: removed %d database row(s) and %d stored file(s).%s',
                     $result['deleted_rows'],
-                    $result['deleted_objects']
+                    $result['deleted_objects'],
+                    $failedNote
                 )
             );
         } catch (Throwable $e) {

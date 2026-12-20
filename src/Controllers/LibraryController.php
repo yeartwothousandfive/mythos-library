@@ -111,7 +111,8 @@ final class LibraryController extends BaseController
         $continueReading = [];
         if ($this->reading !== null) {
             try {
-                $progressByBook = $this->reading->latestPercentByBook();
+                $pageBookIds = array_map(static fn (array $b): int => (int) $b['id'], $bookList);
+                $progressByBook = $this->reading->latestPercentByBook($pageBookIds);
                 if (!$hasActiveFilters && $page === 1) {
                     $continueReading = $this->reading->continueReading(8);
                 }

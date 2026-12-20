@@ -45,18 +45,27 @@ final class ReadingRepository
             if (isset($byFormat[$format])) {
                 continue;
             }
-            $position = json_decode((string) $row['position_json'], true);
-            $byFormat[$format] = [
-                'book_file_id' => $row['book_file_id'] !== null ? (int) $row['book_file_id'] : null,
-                'format' => $format,
-                'position' => is_array($position) ? $position : null,
-                'location_label' => $row['location_label'] !== null ? (string) $row['location_label'] : null,
-                'progress_percent' => $row['progress_percent'] !== null ? (float) $row['progress_percent'] : null,
-                'updated_at' => (string) $row['updated_at'],
-            ];
+            $byFormat[$format] = self::formatProgressRow($row);
         }
 
         return $byFormat;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function formatProgressRow(array $row): array
+    {
+        $position = json_decode((string) $row['position_json'], true);
+        return [
+            'book_file_id' => $row['book_file_id'] !== null ? (int) $row['book_file_id'] : null,
+            'format' => (string) $row['format'],
+            'position' => is_array($position) ? $position : null,
+            'location_label' => $row['location_label'] !== null ? (string) $row['location_label'] : null,
+            'progress_percent' => $row['progress_percent'] !== null ? (float) $row['progress_percent'] : null,
+            'updated_at' => (string) $row['updated_at'],
+        ];
     }
 
     /**
@@ -324,20 +333,83 @@ final class ReadingRepository
     }
 
     /**
-     * Latest known progress percentage per book (most recently saved format wins).
+     * Batch-loads per-format reading progress across multiple books in a single query.
+     * Passing null loads all rows (used for full /api/v1/sync).
      *
+     * @param list<int>|null $bookIds
+     * @return array<int, array<string, array<string, mixed>>>
+     */
+    public function progressForBooks(?array $bookIds = null): array
+    {
+        $map = [];
+        if ($bookIds === null) {
+            $stmt = $this->pdo->query(
+                'SELECT * FROM `reading_progress` ORDER BY book_id ASC, updated_at DESC, id DESC'
+            );
+            $rows = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        } else {
+            $cleanIds = array_values(array_unique(array_filter(array_map('intval', $bookIds), static fn (int $v): bool => $v > 0)));
+            if ($cleanIds === []) {
+                return [];
+            }
+            $rows = [];
+            foreach (array_chunk($cleanIds, 500) as $chunk) {
+                $ph = implode(',', array_fill(0, count($chunk), '?'));
+                $stmt = $this->pdo->prepare(
+                    "SELECT * FROM `reading_progress` WHERE book_id IN ({$ph}) ORDER BY book_id ASC, updated_at DESC, id DESC"
+                );
+                $stmt->execute($chunk);
+                foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                    $rows[] = $r;
+                }
+            }
+        }
+
+        foreach ($rows as $row) {
+            $bid = (int) $row['book_id'];
+            $fmt = (string) $row['format'];
+            if (!isset($map[$bid][$fmt])) {
+                $map[$bid][$fmt] = self::formatProgressRow($row);
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Latest known progress percentage per book (most recently saved format wins).
+     * Optionally scoped to `$bookIds` to avoid full-table scans on paginated views.
+     *
+     * @param list<int>|null $bookIds
      * @return array<int, float>
      */
-    public function latestPercentByBook(): array
+    public function latestPercentByBook(?array $bookIds = null): array
     {
-        $stmt = $this->pdo->query(
-            'SELECT book_id, progress_percent FROM `reading_progress` ORDER BY updated_at ASC, id ASC'
-        );
         $map = [];
-        if ($stmt === false) {
-            return $map;
+        if ($bookIds === null) {
+            $stmt = $this->pdo->query(
+                'SELECT book_id, progress_percent FROM `reading_progress` ORDER BY updated_at ASC, id ASC'
+            );
+            $rows = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        } else {
+            $cleanIds = array_values(array_unique(array_filter(array_map('intval', $bookIds), static fn (int $v): bool => $v > 0)));
+            if ($cleanIds === []) {
+                return [];
+            }
+            $rows = [];
+            foreach (array_chunk($cleanIds, 500) as $chunk) {
+                $ph = implode(',', array_fill(0, count($chunk), '?'));
+                $stmt = $this->pdo->prepare(
+                    "SELECT book_id, progress_percent FROM `reading_progress` WHERE book_id IN ({$ph}) ORDER BY updated_at ASC, id ASC"
+                );
+                $stmt->execute($chunk);
+                foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                    $rows[] = $r;
+                }
+            }
         }
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+
+        foreach ($rows as $row) {
             if ($row['progress_percent'] !== null) {
                 $map[(int) $row['book_id']] = (float) $row['progress_percent'];
             }
@@ -354,12 +426,15 @@ final class ReadingRepository
     public function continueReading(int $limit = 8): array
     {
         $limit = max(1, min(30, $limit));
+        // Each book has at most 6 formats, so 6*limit bounds the SQL fetch safely
+        $sqlLimit = $limit * 6;
         $stmt = $this->pdo->query(
             "SELECT b.id, b.title, b.cover_storage_key, rp.format, rp.progress_percent, rp.updated_at
              FROM `reading_progress` rp
              INNER JOIN `books` b ON b.id = rp.book_id
              WHERE b.reading_status IN ('reading', 'paused')
-             ORDER BY rp.updated_at DESC, rp.id DESC"
+             ORDER BY rp.updated_at DESC, rp.id DESC
+             LIMIT {$sqlLimit}"
         );
         if ($stmt === false) {
             return [];
@@ -429,19 +504,31 @@ final class ReadingRepository
         $value = (string) json_encode($merged);
         $now = gmdate('Y-m-d H:i:s');
 
-        $upd = $this->pdo->prepare(
-            'UPDATE `app_settings` SET setting_value = :val, updated_at = :now WHERE setting_key = :k'
-        );
-        $upd->execute([':val' => $value, ':now' => $now, ':k' => self::PREFERENCES_KEY]);
-        if ($upd->rowCount() === 0) {
-            $check = $this->pdo->prepare('SELECT 1 FROM `app_settings` WHERE setting_key = :k LIMIT 1');
-            $check->execute([':k' => self::PREFERENCES_KEY]);
-            if ($check->fetchColumn() === false) {
-                $ins = $this->pdo->prepare(
-                    'INSERT INTO `app_settings` (setting_key, setting_value, updated_at) VALUES (:k, :val, :now)'
-                );
-                $ins->execute([':k' => self::PREFERENCES_KEY, ':val' => $value, ':now' => $now]);
-            }
+        $driver = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        if ($driver === 'mysql') {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO `app_settings` (setting_key, setting_value, updated_at)
+                 VALUES (:k, :val, :now)
+                 ON DUPLICATE KEY UPDATE setting_value = :val2, updated_at = :now2'
+            );
+            $stmt->execute([
+                ':k' => self::PREFERENCES_KEY,
+                ':val' => $value,
+                ':now' => $now,
+                ':val2' => $value,
+                ':now2' => $now,
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO `app_settings` (setting_key, setting_value, updated_at)
+                 VALUES (:k, :val, :now)
+                 ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at'
+            );
+            $stmt->execute([
+                ':k' => self::PREFERENCES_KEY,
+                ':val' => $value,
+                ':now' => $now,
+            ]);
         }
 
         return $merged;

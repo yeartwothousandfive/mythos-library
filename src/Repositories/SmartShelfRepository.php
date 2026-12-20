@@ -140,11 +140,18 @@ final class SmartShelfRepository
         $rulesJson = (string) json_encode($rules, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $now = gmdate('Y-m-d H:i:s');
 
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO `smart_shelves` (name, description, rules_json, sort_order, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)'
-        );
-        $stmt->execute([$cleanName, $cleanDesc, $rulesJson, $sort, $now, $now]);
+        try {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO `smart_shelves` (name, description, rules_json, sort_order, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            $stmt->execute([$cleanName, $cleanDesc, $rulesJson, $sort, $now, $now]);
+        } catch (\PDOException $e) {
+            if ((string) $e->getCode() === '23000') {
+                return ['ok' => false, 'error' => 'A smart shelf with that name already exists.'];
+            }
+            throw $e;
+        }
 
         return ['ok' => true, 'id' => (int) $this->pdo->lastInsertId()];
     }
@@ -180,12 +187,19 @@ final class SmartShelfRepository
         $rulesJson = (string) json_encode($rules, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $now = gmdate('Y-m-d H:i:s');
 
-        $stmt = $this->pdo->prepare(
-            'UPDATE `smart_shelves`
-             SET name = ?, description = ?, rules_json = ?, sort_order = ?, updated_at = ?
-             WHERE id = ?'
-        );
-        $stmt->execute([$cleanName, $cleanDesc, $rulesJson, $sort, $now, $id]);
+        try {
+            $stmt = $this->pdo->prepare(
+                'UPDATE `smart_shelves`
+                 SET name = ?, description = ?, rules_json = ?, sort_order = ?, updated_at = ?
+                 WHERE id = ?'
+            );
+            $stmt->execute([$cleanName, $cleanDesc, $rulesJson, $sort, $now, $id]);
+        } catch (\PDOException $e) {
+            if ((string) $e->getCode() === '23000') {
+                return ['ok' => false, 'error' => 'Another smart shelf already uses that name.'];
+            }
+            throw $e;
+        }
 
         return ['ok' => true];
     }

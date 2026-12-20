@@ -6,6 +6,7 @@ namespace Mythos\Controllers;
 
 use Mythos\Config\Config;
 use Mythos\Core\Csrf;
+use Mythos\Core\Logger;
 use Mythos\Core\RateLimiter;
 use Mythos\Core\Request;
 use Mythos\Core\Response;
@@ -48,7 +49,7 @@ final class UploadController
         }
 
         if ($this->rateLimiter !== null) {
-            $rl = $this->rateLimiter->consumeBucket('upload_init', $request->clientIp(), 60, 60);
+            $rl = $this->rateLimiter->consumeBucket('upload_complete', $request->clientIp(), 60, 60);
             if (!$rl['allowed']) {
                 return Response::json(['error' => 'Too many upload requests. Please wait a moment and retry.'], 429)
                     ->withHeader('Retry-After', (string) $rl['retry_after']);
@@ -159,7 +160,7 @@ final class UploadController
         }
 
         if ($this->rateLimiter !== null) {
-            $rl = $this->rateLimiter->consumeBucket('upload_init', $request->clientIp(), 60, 60);
+            $rl = $this->rateLimiter->consumeBucket('upload_complete', $request->clientIp(), 60, 60);
             if (!$rl['allowed']) {
                 return Response::json(['error' => 'Too many upload requests. Please wait a moment and retry.'], 429)
                     ->withHeader('Retry-After', (string) $rl['retry_after']);
@@ -193,8 +194,16 @@ final class UploadController
             return Response::json(['error' => 'Uploaded file was not found in storage. Please retry.'], 400);
         }
 
-        // Consume ticket now that the object is confirmed present in storage
-        $this->consumeTicket($uploadId);
+        // Consume ticket now that the object is confirmed present in storage; abort if already claimed
+        if ($this->consumeTicket($uploadId) === null) {
+            return Response::json(['error' => 'Upload is already being finalized or has expired.'], 409);
+        }
+
+        $uploadedMime = strtolower(trim(explode(';', (string) ($head['content_type'] ?? ''), 2)[0]));
+        if (in_array($uploadedMime, ['text/html', 'application/xhtml+xml', 'image/svg+xml', 'text/javascript', 'application/javascript'], true)) {
+            $this->safeDeleteIfUnreferenced($storageKey);
+            return Response::json(['error' => 'Unsupported active content type rejected.'], 422);
+        }
 
         $actualSize = (int) $head['size'];
         if ($actualSize <= 0 || $actualSize > $this->config->maxUploadBytes()) {
@@ -385,11 +394,11 @@ final class UploadController
         try {
             $bookId = $this->books->createBookWithFile($bookData, $fileData);
         } catch (Throwable $e) {
-            $this->safeDelete($storageKey);
+            $this->safeDeleteIfUnreferenced($storageKey);
             if ($coverStorageKey !== null) {
                 $this->safeDelete($coverStorageKey);
             }
-            error_log('[Mythos Create Book] ' . $e->getMessage());
+            Logger::error('upload.create_book_failed', $e->getMessage());
             return Response::json(['error' => 'Failed to save book metadata to database.'], 500);
         }
 
@@ -448,18 +457,28 @@ final class UploadController
             $maxBytes = min($maxBytes, $expectedLen);
         }
 
-        // Stream directly to a temp file when invoked over HTTP (avoids 200 MB RAM spikes)
-        $bytes = $request->rawBody();
-        if (strlen($bytes) > $maxBytes) {
-            return Response::json(['error' => 'Uploaded payload exceeds maximum file size.'], 413);
+        // Stream directly to a temp file so large local uploads never spike PHP RAM
+        $tmpFile = tempnam(sys_get_temp_dir(), 'mythos_local_');
+        if ($tmpFile === false) {
+            return Response::json(['error' => 'Failed to allocate temporary upload file.'], 500);
         }
 
         try {
-            $this->storage->putObject($key, $bytes, $contentType);
+            $written = $request->streamBodyToFile($tmpFile, $maxBytes);
+            if ($written === -1) {
+                return Response::json(['error' => 'Uploaded payload exceeds maximum file size.'], 413);
+            }
+            if ($written === -2) {
+                return Response::json(['error' => 'Failed to read uploaded payload.'], 500);
+            }
+
+            $this->storage->putObjectFromFile($key, $tmpFile, $contentType);
             return Response::noContent();
         } catch (Throwable $e) {
-            error_log('[Mythos Local Storage PUT] ' . $e->getMessage());
+            Logger::error('upload.local_put_failed', $e->getMessage());
             return Response::json(['error' => 'Failed to store uploaded file.'], 500);
+        } finally {
+            @unlink($tmpFile);
         }
     }
 
@@ -522,11 +541,23 @@ final class UploadController
             return null;
         }
 
-        if ((int) ($ticket['expires_at'] ?? 0) < (time() - 120)) {
+        if ((int) ($ticket['expires_at'] ?? 0) < (time() - 300)) {
             return null;
         }
 
         return $ticket;
+    }
+
+    private function safeDeleteIfUnreferenced(string $key): void
+    {
+        try {
+            if ($this->books->hasFileWithStorageKey($key)) {
+                return;
+            }
+        } catch (Throwable) {
+            return;
+        }
+        $this->safeDelete($key);
     }
 
     private function safeDelete(string $key): void
@@ -534,7 +565,7 @@ final class UploadController
         try {
             $this->storage->deleteObject($key);
         } catch (Throwable $e) {
-            error_log('[Mythos Storage Cleanup] ' . $e->getMessage());
+            Logger::warning('upload.storage_cleanup_failed', $e->getMessage());
         }
     }
 

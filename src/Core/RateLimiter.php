@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mythos\Core;
 
 use PDO;
+use PDOException;
 use Throwable;
 
 /**
@@ -45,6 +46,82 @@ final class RateLimiter
     }
 
     /**
+     * Atomically checks lockout state and reserves one PIN verification attempt inside a DB transaction.
+     * Prevents concurrent brute-force TOCTOU races across parallel workers before Argon2id runs.
+     * Callers MUST call `reset()` immediately upon successful PIN verification.
+     *
+     * @return array{allowed: bool, failed_count: int, locked_seconds: int, attempts_until_lock: int}
+     */
+    public function reserveAttempt(string $clientIp, ?int $now = null): array
+    {
+        $now ??= time();
+        $this->ensureRowExists();
+
+        $startedTx = !$this->pdo->inTransaction();
+        if ($startedTx) {
+            $this->pdo->beginTransaction();
+        }
+
+        try {
+            $row = $this->fetchState(true);
+            $prevCount = (int) ($row['failed_count'] ?? 0);
+            $lastAttempt = isset($row['last_attempt_at']) ? (int) $row['last_attempt_at'] : 0;
+            $prevLockedUntil = isset($row['locked_until']) ? (int) $row['locked_until'] : 0;
+
+            if ($prevLockedUntil > $now) {
+                if ($startedTx) {
+                    $this->pdo->commit();
+                }
+                return [
+                    'allowed' => false,
+                    'failed_count' => $prevCount,
+                    'locked_seconds' => $prevLockedUntil - $now,
+                    'attempts_until_lock' => 0,
+                ];
+            }
+
+            if ($lastAttempt > 0 && ($now - $lastAttempt) >= self::QUIET_DECAY_SECONDS) {
+                $prevCount = 0;
+            }
+
+            $failedCount = $prevCount + 1;
+            $lockedSeconds = $this->lockoutSecondsForCount($failedCount);
+            $lockedUntil = $lockedSeconds > 0 ? $now + $lockedSeconds : null;
+
+            $stmt = $this->pdo->prepare(
+                'UPDATE `auth_attempts`
+                 SET `failed_count` = :failed_count,
+                     `locked_until` = :locked_until,
+                     `last_attempt_at` = :last_attempt_at,
+                     `last_ip_hash` = :last_ip_hash
+                 WHERE `id` = 1'
+            );
+            $stmt->execute([
+                'failed_count' => $failedCount,
+                'locked_until' => $lockedUntil,
+                'last_attempt_at' => $now,
+                'last_ip_hash' => $this->hashIdentifier($clientIp),
+            ]);
+
+            if ($startedTx) {
+                $this->pdo->commit();
+            }
+
+            return [
+                'allowed' => true,
+                'failed_count' => $failedCount,
+                'locked_seconds' => $lockedSeconds,
+                'attempts_until_lock' => $failedCount < 5 ? (5 - $failedCount) : 0,
+            ];
+        } catch (Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
      * Atomically records a failed PIN attempt inside a DB transaction and applies
      * progressive lockout thresholds:
      * - 5 to 9 failed attempts  -> 5 minutes (300s)
@@ -80,15 +157,7 @@ final class RateLimiter
             }
 
             $failedCount = $prevCount + 1;
-            $lockedSeconds = 0;
-
-            if ($failedCount >= 15) {
-                $lockedSeconds = 7200;
-            } elseif ($failedCount >= 10) {
-                $lockedSeconds = 1800;
-            } elseif ($failedCount >= 5) {
-                $lockedSeconds = 300;
-            }
+            $lockedSeconds = $this->lockoutSecondsForCount($failedCount);
 
             $lockedUntil = $lockedSeconds > 0 ? $now + $lockedSeconds : null;
             $ipHash = $this->hashIdentifier($clientIp);
@@ -125,6 +194,20 @@ final class RateLimiter
             }
             throw $e;
         }
+    }
+
+    private function lockoutSecondsForCount(int $failedCount): int
+    {
+        if ($failedCount >= 15) {
+            return 7200;
+        }
+        if ($failedCount >= 10) {
+            return 1800;
+        }
+        if ($failedCount >= 5) {
+            return 300;
+        }
+        return 0;
     }
 
     public function reset(): void
@@ -176,14 +259,29 @@ final class RateLimiter
                     $up = $this->pdo->prepare(
                         'INSERT INTO `rate_limits` (`bucket_key`, `window_started_at`, `hit_count`, `expires_at`)
                          VALUES (:k, :ws, 1, :exp)
-                         ON DUPLICATE KEY UPDATE `window_started_at` = :ws2, `hit_count` = 1, `expires_at` = :exp2'
+                         ON DUPLICATE KEY UPDATE
+                            `hit_count` = IF(`expires_at` <= :ws_chk1, 1, `hit_count` + 1),
+                            `window_started_at` = IF(`expires_at` <= :ws_chk2, :ws2, `window_started_at`),
+                            `expires_at` = IF(`expires_at` <= :ws_chk3, :exp2, `expires_at`)'
                     );
-                    $up->execute(['k' => $bucketKey, 'ws' => $now, 'exp' => $expiresAt, 'ws2' => $now, 'exp2' => $expiresAt]);
+                    $up->execute([
+                        'k' => $bucketKey,
+                        'ws' => $now,
+                        'exp' => $expiresAt,
+                        'ws_chk1' => $now,
+                        'ws_chk2' => $now,
+                        'ws2' => $now,
+                        'ws_chk3' => $now,
+                        'exp2' => $expiresAt,
+                    ]);
                 } else {
                     $up = $this->pdo->prepare(
                         'INSERT INTO `rate_limits` (`bucket_key`, `window_started_at`, `hit_count`, `expires_at`)
                          VALUES (:k, :ws, 1, :exp)
-                         ON CONFLICT(`bucket_key`) DO UPDATE SET `window_started_at` = excluded.`window_started_at`, `hit_count` = 1, `expires_at` = excluded.`expires_at`'
+                         ON CONFLICT(`bucket_key`) DO UPDATE SET
+                            `hit_count` = CASE WHEN `rate_limits`.`expires_at` <= excluded.`window_started_at` THEN 1 ELSE `rate_limits`.`hit_count` + 1 END,
+                            `window_started_at` = CASE WHEN `rate_limits`.`expires_at` <= excluded.`window_started_at` THEN excluded.`window_started_at` ELSE `rate_limits`.`window_started_at` END,
+                            `expires_at` = CASE WHEN `rate_limits`.`expires_at` <= excluded.`window_started_at` THEN excluded.`expires_at` ELSE `rate_limits`.`expires_at` END'
                     );
                     $up->execute(['k' => $bucketKey, 'ws' => $now, 'exp' => $expiresAt]);
                 }
@@ -232,12 +330,18 @@ final class RateLimiter
                 'remaining' => max(0, $maxHits - $newHits),
                 'retry_after' => 0,
             ];
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             if ($startedTx && $this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
-            // Fail open only if migration 005 has not been applied yet on an older schema
-            return ['allowed' => true, 'remaining' => $maxHits, 'retry_after' => 0];
+            // Fail open ONLY if migration 005 has not created `rate_limits` yet; fail closed on lock/DB errors
+            $sqlState = $e instanceof PDOException ? (string) $e->getCode() : '';
+            $msg = strtolower($e->getMessage());
+            if ($sqlState === '42S02' || str_contains($msg, 'no such table')) {
+                return ['allowed' => true, 'remaining' => $maxHits, 'retry_after' => 0];
+            }
+            Logger::warning('rate_limit.db_error', $e->getMessage(), ['scope' => $scope, 'sqlstate' => $sqlState]);
+            return ['allowed' => false, 'remaining' => 0, 'retry_after' => 5];
         }
     }
 
@@ -267,7 +371,9 @@ final class RateLimiter
      */
     private function fetchState(bool $forUpdate): array
     {
-        $this->ensureRowExists();
+        if ($forUpdate) {
+            $this->ensureRowExists();
+        }
 
         $sql = 'SELECT `failed_count`, `locked_until`, `last_attempt_at` FROM `auth_attempts` WHERE `id` = 1 LIMIT 1';
         if ($forUpdate && $this->isMysql()) {

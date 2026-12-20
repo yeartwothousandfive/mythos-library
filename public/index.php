@@ -27,6 +27,7 @@ Logger::registerSecrets([
     $config->r2SecretAccessKey(),
     $config->telegramBotToken(),
     $config->telegramWebhookSecret(),
+    $config->pinHash() ?? '',
 ]);
 
 $view = new View($rootDir . '/templates', $rootDir . '/public');
@@ -73,7 +74,8 @@ try {
     }
 
     // Enforce HTTPS in production for all non-health requests (Render passes X-Forwarded-Proto: https)
-    if ($config->isProduction() && $config->forceHttps() && !$request->isHttps() && $config->isConfiguredPublicAppUrl()) {
+    $isLocalReadyProbe = $request->path() === '/health/ready' && in_array($request->clientIp(), ['127.0.0.1', '::1'], true);
+    if ($config->isProduction() && $config->forceHttps() && !$request->isHttps() && !$isLocalReadyProbe && $config->isConfiguredPublicAppUrl()) {
         $httpsBase = preg_replace('/^http:\/\//i', 'https://', $config->appUrl());
         if (is_string($httpsBase) && str_starts_with(strtolower($httpsBase), 'https://')) {
             Response::redirect($httpsBase . $request->fullPathWithQuery(), 301)->send();
@@ -119,7 +121,7 @@ try {
     // Avoid creating stray browser session rows in DB for stateless Mobile API v1, Telegram webhook & readiness checks
     $isStateless = $isTelegramWebhook
         || str_starts_with($request->path(), '/api/v1/')
-        || ($request->method() === 'GET' && $request->path() === '/health/ready');
+        || (in_array($request->method(), ['GET', 'HEAD'], true) && $request->path() === '/health/ready');
     if (!$isStateless) {
         $auth->startSession($request->isHttps());
     }
