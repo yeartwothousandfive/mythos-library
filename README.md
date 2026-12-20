@@ -8,17 +8,33 @@ A self-hosted, open-source, **6-digit PIN-protected** personal library for readi
 
 ## Preview
 
-### Mobile PWA Shell & Walkthrough
+### Interactive Mobile PWA Walkthrough
 
-| Walkthrough (PIN Lock → Shelf → Collections → Reader) | Mobile Shelf (Dark) | Mobile Shelf (Light) |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/demo-walkthrough.gif" alt="Mythos Library Mobile PWA Walkthrough" width="240" /> | <img src="docs/screenshots/mobile-library-dark.png" alt="Mobile Library Shelf in Dark Theme" width="240" /> | <img src="docs/screenshots/mobile-library-light.png" alt="Mobile Library Shelf in Light Theme" width="240" /> |
+<p align="center">
+  <img src="docs/screenshots/demo-walkthrough.gif" alt="Mythos Library Mobile PWA Walkthrough — PIN Vault, Void Night Shelf, Book Details, Built-In Reader, Collections, and Warm Parchment Light Theme" width="880" />
+</p>
 
-### Desktop Bookshelf (Dark & Light Themes)
+<p align="center">
+  <sub>6-Digit PIN Vault &rarr; Void Night Bookshelf &rarr; Book Details &amp; Offline Pin &rarr; Built-In Reader &rarr; Collections &amp; Smart Shelves &rarr; Warm Parchment Light Theme</sub>
+</p>
 
-| Desktop Bookshelf (Dark) | Desktop Bookshelf (Light) |
-| :---: | :---: |
-| <img src="docs/screenshots/desktop-library-dark.png" alt="Desktop Library Shelf in Dark Theme" width="440" /> | <img src="docs/screenshots/desktop-library-light.png" alt="Desktop Library Shelf in Light Theme" width="440" /> |
+### Desktop Bookshelf — Void Night (Dark) &amp; Warm Parchment (Light)
+
+<p align="center">
+  <img src="docs/screenshots/desktop-library-dark.png" alt="Mythos Library Desktop Bookshelf in Void Night Dark Theme" width="880" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-library-light.png" alt="Mythos Library Desktop Bookshelf in Warm Parchment Light Theme" width="880" />
+</p>
+
+### Mobile PWA — Dark &amp; Light Themes
+
+<p align="center">
+  <img src="docs/screenshots/mobile-library-dark.png" alt="Mythos Library Mobile Shelf in Void Night Dark Theme" width="380" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/mobile-library-light.png" alt="Mythos Library Mobile Shelf in Warm Parchment Light Theme" width="380" />
+</p>
 
 ---
 
